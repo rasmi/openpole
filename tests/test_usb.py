@@ -3,7 +3,7 @@ import struct
 
 import pytest
 
-from pm import RETURN_TO_STOCK
+from pm import CPUCS_ADDR, LOADER_REQUEST
 
 
 def decode_string(d: bytes) -> str:
@@ -174,14 +174,43 @@ def test_bus_reset_and_suspend(device):
     check_config(d["config"], HS_EPS)
 
 
-@pytest.mark.requires("return-to-stock")
-def test_return_to_stock(device):
-    """The camera disconnects and comes back as the chip's loader (1618:0940 from
-    the EEPROM header), ready to take firmware again."""
+def _returns_to_stock(device):
     b = device.bench
-    assert device.vout(RETURN_TO_STOCK).ok
     assert b.run_until(lambda: b.disconnect_count == 2 and b.usb_connected, 3000), "no re-enumeration"
     assert not b.renum, "USB must be handed back to the built-in core (RENUM = 0)"
     r = b.get_descriptor(1, 0, 18)
     assert r.ok and struct.unpack("<HH", r.data[8:12]) == (0x1618, 0x0940)
-    assert device.control(0x40, 0xA0, 0xE600, 0, b"\x01").ok, "the loader accepts a CPU reset"
+
+
+@pytest.mark.requires("return-to-stock")
+def test_return_to_stock(device):
+    """The loader's "hold the CPU in reset" request: the camera disconnects and comes back
+    as the chip's loader (1618:0940 from the EEPROM header), ready to take firmware again."""
+    assert device.vout(LOADER_REQUEST, CPUCS_ADDR, 0, b"\x01").ok, "acknowledged before disconnecting"
+    _returns_to_stock(device)
+    assert device.control(0x40, LOADER_REQUEST, CPUCS_ADDR, 0, b"\x01").ok, "the loader takes over"
+
+
+@pytest.mark.requires("return-to-stock")
+def test_return_to_stock_while_streaming(make_device):
+    dev = make_device()
+    dev.power_on()
+    if "d1" in dev.profile.features:
+        dev.connect_like_app()
+    else:
+        dev.desktop_connect()
+    assert dev.vout(LOADER_REQUEST, CPUCS_ADDR, 0, b"\x01").ok
+    _returns_to_stock(dev)
+
+
+@pytest.mark.parametrize("wValue,data", [(CPUCS_ADDR, b"\x00"), (0x0000, b"\x01"), (0x1000, b"\x01\x02")])
+def test_other_loader_writes_stall(device, wValue, data):
+    """Only "hold the CPU in reset" is answered; other firmware-load writes stall, as in QHY's builds."""
+    b = device.bench
+    assert device.vout(LOADER_REQUEST, wValue, 0, data).status == "stall"
+    device.run_ms(50)
+    assert b.disconnect_count == 1
+
+
+def test_loader_reads_stall(device):
+    assert device.vin(LOADER_REQUEST, CPUCS_ADDR, 0, 1).status == "stall"
