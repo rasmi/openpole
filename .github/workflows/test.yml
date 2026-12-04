@@ -1,0 +1,28 @@
+name: Build and test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install SDCC and pytest
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y sdcc
+          pip install pytest
+      - name: Build the firmware
+        run: make
+      - name: Run the conformance suite
+        run: make test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openpole-firmware
+          path: build/openpole.hex
