@@ -38,12 +38,16 @@ def test_language_ids(device):
     assert device.bench.descriptors["lang"] == bytes([4, 3, 0x09, 0x04])
 
 
+@pytest.mark.deviates(["qhy-android", "qhy-2015"], "QHY pads both strings with trailing spaces")
 def test_strings(device, profile):
-    man = decode_string(device.bench.descriptors["manufacturer"])
-    prod = decode_string(device.bench.descriptors["product"])
-    # QHY pads both strings with trailing spaces; the spec names them without.
-    assert man.rstrip(" ") == profile.manufacturer
-    assert prod.rstrip(" ") == profile.product
+    assert decode_string(device.bench.descriptors["manufacturer"]) == profile.manufacturer
+    assert decode_string(device.bench.descriptors["product"]) == profile.product
+
+
+def test_strings_text(device, profile):
+    """Checks the profiles themselves: the text before QHY's padding."""
+    assert decode_string(device.bench.descriptors["manufacturer"]).rstrip(" ") == profile.manufacturer
+    assert decode_string(device.bench.descriptors["product"]).rstrip(" ") == profile.product
 
 
 def parse_config(cfg: bytes):

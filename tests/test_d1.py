@@ -191,10 +191,9 @@ def test_a5_line_length(live, n):
 def test_a6_00_restarts_stream(live):
     m = live.mark()
     live.a6(0x00)
-    assert live.ifconfig == 0x40 or any(v == 0x40 for _, v in live.bench.ifconfig_log[m["ifc"]:])
-    assert live.bench.fiforeset_log[m["fiforeset"]:][:3] == [
-        (t, v) for (t, v) in live.bench.fiforeset_log[m["fiforeset"]:][:3]]
+    assert [v for _, v in live.bench.ifconfig_log[m["ifc"]:]][:1] == [0x40], "FIFO stopped first"
     assert [v for _, v in live.bench.fiforeset_log[m["fiforeset"]:]][:3] == [0x80, 0x02, 0x00]
+    assert not writes_after(live, m)
     live.run_ms(500)
     full = [f for f in live.frames(m) if f.complete]
     assert len(full) >= 2, "streaming resumes at the next frame start"

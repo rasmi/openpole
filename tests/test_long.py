@@ -194,9 +194,7 @@ def test_leaving_long_mode(live):
     m2 = live.mark()
     live.set_exposure(1_000_000)
     t_cmd = live.bench.now_us()
-    w = live.sensor_writes(m2["writes"])
-    # QHY writes 0x3012 = 0 first; only the final value matters.
-    assert {r for r, _ in w} == {0x3012} and w[-1] == (0x3012, exposure_lines(1_000_000, mhz=48))
+    assert live.sensor_writes(m2["writes"])[-1] == (0x3012, exposure_lines(1_000_000, mhz=48))
     assert live.d3().long_mode == 0
     assert live.cpucs & 0x02
     live.run_ms(12_000)
@@ -205,6 +203,19 @@ def test_leaving_long_mode(live):
     assert len(falls) == 3
     assert not live.marked(m2, falls[0]), "the first frame start after leaving long mode has no marker"
     assert live.marked(m2, falls[1]) and live.marked(m2, falls[2])
+
+
+@pytest.mark.slow
+@pytest.mark.requires("d1")
+@pytest.mark.deviates(["qhy-android"], "QHY writes 0x3012 = 0 before the new value")
+def test_leaving_long_mode_writes_only_the_new_value(live):
+    live.set_clock(2)
+    m = live.mark()
+    live.set_exposure(long_exposure_for(48, extra_ms=200))
+    live.run_until_freezes(m, 1)
+    m2 = live.mark()
+    live.set_exposure(1_000_000)
+    assert live.sensor_writes(m2["writes"]) == [(0x3012, exposure_lines(1_000_000, mhz=48))]
 
 
 @pytest.mark.requires("d1")

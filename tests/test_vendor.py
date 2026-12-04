@@ -59,7 +59,7 @@ def test_b4_writes_zeros(device):
     assert i2c_writes(device, m, EEPROM) == [[0, 0, 0, 0]]
     # on the EEPROM the first zero is the word address, so offsets 0-2 are cleared
     assert bytes(device.bench.eeprom.mem[:4]) == bytes(3) + bytes([0x40])
-    assert r.status in ("ok", "timeout"), "the data stage is never armed"
+    assert r.ok
 
 
 @pytest.mark.requires("2015-requests")
