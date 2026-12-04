@@ -1,0 +1,210 @@
+"""D1 A0: sensor reset and init (spec: Sensor setup)."""
+import pytest
+
+from pm import FRAME_BYTES, MARKER, load_init_sequence
+
+pytestmark = pytest.mark.requires("d1")
+
+SEQ = load_init_sequence()
+SENSOR_STEPS = [s for s in SEQ if s["kind"] in ("write", "read-modify")]
+
+
+def expected_writes(sensor_before_rmw):
+    """The A0 sensor writes in order. sensor_before_rmw(reg) gives the value the
+    sensor holds when the firmware reads a read-modify-write register."""
+    out = []
+    pending = None
+    for s in SEQ:
+        if s["kind"] == "read-modify":
+            pending = int(s["register"], 16)
+            continue
+        if s["kind"] != "write":
+            continue
+        reg, val = int(s["register"], 16), int(s["value"], 16)
+        if pending == reg:
+            val = rmw_result(reg, sensor_before_rmw(reg))
+            pending = None
+        out.append((reg, val))
+    return out
+
+
+def rmw_result(reg, before):
+    # A0 sets the maximum analog gain (spec: Sensor setup, step 6).
+    # PENDING DECISION: the spec says "read-modify-write keeping the other bits".
+    # QHY's firmware ORs bits 5-4 into 0x30B0 and overwrites 0x3EE4 with 0x0300.
+    if reg == 0x30B0:
+        return before | 0x0030
+    if reg == 0x3EE4:
+        return 0x0300
+    raise AssertionError(reg)
+
+
+def simulate_values():
+    """Register values as the A0 sequence leaves them just before each RMW."""
+    vals = {}
+    for s in SEQ:
+        if s["kind"] == "write":
+            vals[int(s["register"], 16)] = int(s["value"], 16)
+        if s["kind"] == "read-modify":
+            break
+    return vals
+
+
+def a0(dev, mode):
+    m = dev.mark()
+    dev.init(mode, 1, 1, settle_ms=400)
+    return m
+
+
+def test_a0_reset_pulse(device):
+    m = a0(device, 0)
+    pa1 = device.pin_changes("A", 1, m)
+    lows = [(t, lvl) for t, lvl in pa1 if lvl == 0]
+    assert lows, "PA1 never went low"
+    t_low = lows[0][0]
+    t_high = next(t for t, lvl in pa1 if t > t_low and lvl == 1)
+    assert 4000 <= t_high - t_low <= 6500, f"PA1 low for {t_high - t_low:.0f} us, expected about 5 ms"
+    first_write = device.sensor.writes[m["writes"]][0]
+    assert first_write > t_high, "the first sensor write must follow the reset pulse"
+
+
+def test_a0_mode0_sensor_sequence(device):
+    m = a0(device, 0)
+    got = device.sensor_writes(m["writes"])
+    vals = simulate_values()
+    exp = expected_writes(lambda r: vals[r])
+    assert len(got) == len(exp), f"{len(got)} sensor writes, expected {len(exp)}"
+    for i, (g, e) in enumerate(zip(got, exp)):
+        assert g == e, f"write {i + 1}: got {g[0]:04X}={g[1]:04X}, expected {e[0]:04X}={e[1]:04X}"
+
+
+def test_a0_sequencer_program(device):
+    a0(device, 0)
+    seq = [int(s["value"], 16) for s in SEQ if s["kind"] == "write" and s["register"] == "3086"]
+    assert len(seq) == 276
+    assert device.sensor.sequencer == seq
+
+
+def test_a0_rmw_reads_the_sensor(device):
+    """The two analog-gain steps read the register from the sensor before writing it."""
+    m = a0(device, 0)
+    i2c = device.i2c_since(m)
+    for reg in (0x30B0, 0x3EE4):
+        hi, lo = reg >> 8, reg & 0xFF
+        idx = [i for i, t in enumerate(i2c)
+               if t.addr == 0x10 and not t.read and t.data == [hi, lo]]
+        assert idx, f"no address-only write before reading {reg:04X}"
+        nxt = i2c[idx[0] + 1]
+        assert nxt.addr == 0x10 and nxt.read and len(nxt.data) == 2
+
+
+def _times(dev, m, reg, val):
+    return [t for t, r, v in dev.sensor.writes[m["writes"]:] if r == reg and v == val]
+
+
+def test_a0_mode0_clock_and_fifo_order(device):
+    m = a0(device, 0)
+    cpucs = [(t, v) for t, v, _ in device.cpucs_since(m)]
+    assert [v for _, v in cpucs] == [0x02, 0x0A], f"CPUCS writes {[hex(v) for _, v in cpucs]}"
+    t12, t24 = cpucs[0][0], cpucs[1][0]
+    assert _times(device, m, 0x3064, 0x1802)[0] < t12 < _times(device, m, 0x3002, 0x0004)[0]
+    t_gain = _times(device, m, 0x305C, 0x00FF)[0]
+    t_exp = _times(device, m, 0x3012, 0x0090)[0]
+    assert t_gain < t24 < t_exp
+    ifc = [(t, v) for t, v in device.bench.ifconfig_log[m["ifc"]:]]
+    assert any(v == 0x43 and t_gain < t < t24 for t, v in ifc), "IFCONFIG 0x43 before switching to 24 MHz"
+    rst = [v for t, v in device.bench.fiforeset_log[m["fiforeset"]:] if t_gain < t < t24]
+    assert rst[:3] == [0x80, 0x02, 0x00]
+    x = device.bench.x
+    assert x[0xE618] & 0x09 == 0x08, "EP2 FIFO: AUTOIN, 8-bit"
+    assert x[0xE609] & 0x04, "FIFOPINPOLAR: SLWR active high"
+    assert device.ifconfig == 0x43
+    assert device.cpucs == 0x0A
+
+
+def test_a0_mode0_streams_marked_frames(device):
+    m = a0(device, 0)
+    device.run_ms(700)
+    frames = [f for f in device.frames(m)]
+    full = [f for f in frames if f.complete]
+    assert len(full) >= 4, f"only {len(full)} complete frames: {[f.nbytes for f in frames]}"
+    for f in full:
+        assert f.marker[:4] == MARKER
+        assert f.marker_len == 5
+
+
+def test_marker_fifth_byte_is_zero(live):
+    m = live.mark()
+    live.run_ms(400)
+    ms = live.markers_since(m)
+    assert ms and all(e.head[4] == 0 for e in ms)
+
+
+def test_a0_does_not_skip_a_marker(device):
+    """A0 leaves the marker skip off: the first frame start after the FIFO starts is marked.
+    (Only BD, C1 and an A3 that enters or leaves long mode skip one.)"""
+    m = a0(device, 0)
+    device.run_ms(600)
+    falls = device.fv_falls_since(m)
+    marks = device.markers_since(m)
+    t_fifo = next(t for t, v in device.bench.ifconfig_log[m["ifc"]:] if v == 0x43)
+    after = [t for t, _, _ in falls if t > t_fifo]
+    assert len(after) >= 3
+    for t in after[:3]:
+        assert any(0 <= e.t_us - t < 2000 for e in marks), f"no marker after the frame start at {t:.0f} us"
+
+
+def test_frame_period(live):
+    m = live.mark()
+    live.run_ms(800)
+    ts = [e.t_us for e in live.markers_since(m)]
+    assert len(ts) >= 5
+    periods = [b - a for a, b in zip(ts, ts[1:])]
+    # frame_length_lines 986 x 3,150 clocks at 24 MHz
+    for p in periods:
+        assert abs(p - 986 * 3150 / 24) < 300, periods
+
+
+def test_pa3_toggles_each_frame(live):
+    m = live.mark()
+    live.run_ms(800)
+    n_marks = len(live.markers_since(m))
+    toggles = len(live.pin_changes("A", 3, m))
+    assert n_marks >= 5
+    assert abs(toggles - n_marks) <= 1
+
+
+def test_a0_mode1(device):
+    m = a0(device, 1)
+    vals = simulate_values()
+    common = expected_writes(lambda r: vals[r])
+    got = device.sensor_writes(m["writes"])
+    # mode 1 runs the same sequence without the mode-0 tail (3012 = 0x0090)
+    assert got == common[:-1]
+    assert [v for _, v, _ in device.cpucs_since(m)] == [0x02]
+    assert device.ifconfig == 0x40
+    assert device.pin("A", 3) == 0
+    device.run_ms(600)
+    assert not device.markers_since(m), "mode 1 sends nothing until triggered"
+    st = device.d2()
+    assert st.clock_mhz == 12
+    assert st.exposure_us == 200_000
+
+
+@pytest.mark.parametrize("mode", [2, 0x55, 0xFF])
+def test_a0_other_mode_init_only(device, mode):
+    m = a0(device, mode)
+    vals = simulate_values()
+    common = expected_writes(lambda r: vals[r])
+    got = device.sensor_writes(m["writes"])
+    assert got == common[:-1]
+    device.run_ms(400)
+    assert not device.markers_since(m)
+
+
+def test_a0_twice_restarts_cleanly(live):
+    m = live.mark()
+    live.init(0, 1, 1, settle_ms=400)
+    live.run_ms(500)
+    full = [f for f in live.frames(m) if f.complete]
+    assert len(full) >= 2

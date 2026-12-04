@@ -53,3 +53,20 @@ dkms.conf
 
 # debug information files
 *.dwo
+
+# SDCC
+build/
+*.rel
+*.lst
+*.sym
+*.rst
+*.ihx
+*.lk
+*.mem
+*.cdb
+*.adb
+*.asm
+
+# Python
+__pycache__/
+.pytest_cache/
