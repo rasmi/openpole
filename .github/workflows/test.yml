@@ -10,9 +10,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.x"
       - name: Install SDCC and pytest
         run: |
           sudo apt-get update
@@ -22,7 +22,7 @@ jobs:
         run: make
       - name: Run the conformance suite
         run: make test
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: openpole-firmware
           path: build/openpole.hex
