@@ -112,10 +112,8 @@ def test_freeze_follows_marker_after_15_ticks(live, n):
 
 @pytest.mark.slow
 @pytest.mark.requires("d1")
-@pytest.mark.parametrize("n", clock_params({24}))
+@pytest.mark.parametrize("n", clock_params({12, 24}))
 def test_d2_reports_remaining_freeze(live, n):
-    if n == 0:
-        pytest.skip("covered at 24 and 48 MHz")
     live.set_clock(n)
     m = live.mark()
     live.set_exposure(long_exposure_for(MHZ[n], extra_ms=1_000))
