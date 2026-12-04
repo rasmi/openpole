@@ -146,8 +146,7 @@ def test_d2_reports_hold_progress(armed):
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("sub", [0x11, pytest.param(0x22, marks=pytest.mark.deviates(
-    ["qhy-android"], "QHY's Android build ignores A6 22 in mode 1")), 0x66, 0xFF])
+@pytest.mark.parametrize("sub", [0x11, 0x66, 0xFF])
 def test_a6_ends_hold_early(armed, sub):
     armed.set_exposure(3_000_000)
     m, t0 = trigger(armed)
@@ -156,6 +155,22 @@ def test_a6_ends_hold_early(armed, sub):
     armed.a6(sub)
     fr = armed.freezes(m)[0]
     assert fr[1] is not None and fr[1] - t_off < 250_000
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("sub", [0x22, 0x44])
+def test_a6_stop_and_restart_ignored_during_hold(armed, sub):
+    """Stop (22) and restart (44) the sensor are video-mode commands. In single-shot
+    mode they do nothing: the hold goes on and the sensor is not touched."""
+    armed.set_exposure(3_000_000)
+    m, t0 = trigger(armed)
+    armed.run_until_frozen(m, limit_ms=2_000)
+    armed.run_ms(200)
+    m2 = armed.mark()
+    armed.a6(sub)
+    armed.run_ms(500)
+    assert armed.freezes(m)[0][1] is None, "the hold is still running"
+    assert not armed.sensor_writes(m2["writes"])
 
 
 @pytest.mark.slow
