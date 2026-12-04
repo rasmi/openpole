@@ -3,6 +3,8 @@ import struct
 
 import pytest
 
+from pm import RETURN_TO_STOCK
+
 
 def decode_string(d: bytes) -> str:
     assert len(d) >= 2 and d[1] == 3, f"not a string descriptor: {d.hex()}"
@@ -166,3 +168,16 @@ def test_bus_reset_and_suspend(device):
     d = b.enumerate()
     assert len(d["device"]) == 18
     check_config(d["config"], HS_EPS)
+
+
+@pytest.mark.requires("return-to-stock")
+def test_return_to_stock(device):
+    """The camera disconnects and comes back as the chip's loader (1618:0940 from
+    the EEPROM header), ready to take firmware again."""
+    b = device.bench
+    assert device.vout(RETURN_TO_STOCK).ok
+    assert b.run_until(lambda: b.disconnect_count == 2 and b.usb_connected, 3000), "no re-enumeration"
+    assert not b.renum, "USB must be handed back to the built-in core (RENUM = 0)"
+    r = b.get_descriptor(1, 0, 18)
+    assert r.ok and struct.unpack("<HH", r.data[8:12]) == (0x1618, 0x0940)
+    assert device.control(0x40, 0xA0, 0xE600, 0, b"\x01").ok, "the loader accepts a CPU reset"

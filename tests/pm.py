@@ -16,6 +16,9 @@ ROOT = Path(__file__).resolve().parent.parent
 MARKER = b"\xAA\x11\xCC\xEE"
 FRAME_BYTES = 1280 * 960
 
+# Our vendor request that hands the chip back to its built-in loader (spec: Return to stock).
+RETURN_TO_STOCK = 0xE1
+
 # pid.codes reserves 1209:0001 for testing; the release ID comes later (spec: USB ID).
 TEST_VID, TEST_PID = 0x1209, 0x0001
 
