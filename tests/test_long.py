@@ -166,6 +166,34 @@ def test_a6_early_end_clears_d2_remaining(live, sub):
     assert live.d2().remaining_us == 0
 
 
+QHY_STALE = "QHY's Android build clears D2's remaining time only for A6 11 and 22"
+
+
+@pytest.mark.slow
+@pytest.mark.requires("d1")
+@pytest.mark.deviates(["qhy-android"], QHY_STALE)
+@pytest.mark.parametrize("cause", ["long_a3", "short_a3", "c1", "bf"])
+def test_any_early_end_clears_d2_remaining(live, cause):
+    """Whenever a freeze is cut short, D2 reports 0 remaining until the next freeze
+    (spec: Clock freeze)."""
+    live.set_clock(2)
+    m = live.mark()
+    live.set_exposure(long_exposure_for(48, extra_ms=3_000))
+    live.run_until_frozen(m)
+    live.run_ms(200)
+    if cause == "long_a3":
+        live.set_exposure(long_exposure_for(48, extra_ms=4_000))
+    elif cause == "short_a3":
+        live.set_exposure(1_000_000)
+    elif cause == "c1":
+        live.c1(3_000)
+    else:
+        assert live.control(0x40, 0xBF, 0x03, 0xF0, b"").ok
+        live.run_ms(2)
+    assert live.freezes(m)[-1][1] is not None, "the freeze has ended"
+    assert live.d2().remaining_us == 0
+
+
 def _first_falls_after(dev, m, t, n):
     return [tf for tf, _, _ in dev.fv_falls_since(m) if tf > t][:n]
 
