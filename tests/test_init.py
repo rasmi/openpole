@@ -29,14 +29,16 @@ def expected_writes(sensor_before_rmw):
 
 
 def rmw_result(reg, before):
-    # A0 sets the maximum analog gain (spec: Sensor setup, step 6).
-    # PENDING DECISION: the spec says "read-modify-write keeping the other bits".
-    # QHY's firmware ORs bits 5-4 into 0x30B0 and overwrites 0x3EE4 with 0x0300.
+    # A0 sets the maximum analog gain (spec: Sensor setup, step 6): bits 5-4 of 0x30B0
+    # and bits 9-8 of 0x3EE4 become 0b11, keeping the other bits.
     if reg == 0x30B0:
-        return before | 0x0030
+        return (before & ~0x0030) | 0x0030
     if reg == 0x3EE4:
-        return 0x0300
+        return (before & ~0x0300) | 0x0300
     raise AssertionError(reg)
+
+
+QHY_GAIN = "QHY's Android build overwrites 0x3EE4 with 0x0300 instead of keeping its other bits"
 
 
 def simulate_values():
@@ -68,6 +70,7 @@ def test_a0_reset_pulse(device):
     assert first_write > t_high, "the first sensor write must follow the reset pulse"
 
 
+@pytest.mark.deviates(["qhy-android"], QHY_GAIN)
 def test_a0_mode0_sensor_sequence(device):
     m = a0(device, 0)
     got = device.sensor_writes(m["writes"])
@@ -76,6 +79,16 @@ def test_a0_mode0_sensor_sequence(device):
     assert len(got) == len(exp), f"{len(got)} sensor writes, expected {len(exp)}"
     for i, (g, e) in enumerate(zip(got, exp)):
         assert g == e, f"write {i + 1}: got {g[0]:04X}={g[1]:04X}, expected {e[0]:04X}={e[1]:04X}"
+
+
+def test_a0_sequence_matches_qhy_apart_from_3ee4(device):
+    """Every A0 write matches QHY's, except the other bits of 0x3EE4 at the gain step."""
+    m = a0(device, 0)
+    vals = simulate_values()
+    mask = lambda ws: [(r, v & 0x0300 if r == 0x3EE4 and i == idx else v) for i, (r, v) in enumerate(ws)]
+    exp = expected_writes(lambda r: vals[r])
+    idx = max(i for i, (r, _) in enumerate(exp) if r == 0x3EE4)
+    assert mask(device.sensor_writes(m["writes"])) == mask(exp)
 
 
 def test_a0_sequencer_program(device):
@@ -174,13 +187,17 @@ def test_pa3_toggles_each_frame(live):
     assert abs(toggles - n_marks) <= 1
 
 
+@pytest.mark.deviates(["qhy-android"], QHY_GAIN)
+@pytest.mark.parametrize("mode", [1, 2, 0x55, 0xFF])
+def test_a0_init_only_sequence(device, mode):
+    """Modes other than 0 run the same sequence without the mode-0 tail (3012 = 0x0090)."""
+    m = a0(device, mode)
+    vals = simulate_values()
+    assert device.sensor_writes(m["writes"]) == expected_writes(lambda r: vals[r])[:-1]
+
+
 def test_a0_mode1(device):
     m = a0(device, 1)
-    vals = simulate_values()
-    common = expected_writes(lambda r: vals[r])
-    got = device.sensor_writes(m["writes"])
-    # mode 1 runs the same sequence without the mode-0 tail (3012 = 0x0090)
-    assert got == common[:-1]
     assert [v for _, v, _ in device.cpucs_since(m)] == [0x02]
     assert device.ifconfig == 0x40
     assert device.pin("A", 3) == 0
@@ -194,10 +211,6 @@ def test_a0_mode1(device):
 @pytest.mark.parametrize("mode", [2, 0x55, 0xFF])
 def test_a0_other_mode_init_only(device, mode):
     m = a0(device, mode)
-    vals = simulate_values()
-    common = expected_writes(lambda r: vals[r])
-    got = device.sensor_writes(m["writes"])
-    assert got == common[:-1]
     device.run_ms(400)
     assert not device.markers_since(m)
 

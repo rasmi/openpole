@@ -163,14 +163,28 @@ def test_a4_digital_gains(live):
     assert got[0x3058] == 0x0033
 
 
-@pytest.mark.parametrize("a", [0, 1, 2, 3, 4, 7, 8, 11])
+QHY_GAIN = "QHY's Android build ORs a div 4 into 0x30B0 (it can't lower it) and overwrites 0x3EE4 with (a mod 4) << 8"
+
+
+@pytest.mark.deviates(["qhy-android"], QHY_GAIN)
+@pytest.mark.parametrize("a", [0, 1, 2, 3, 4, 7, 8, 11, 14, 15])
 def test_a4_analog_gain(live, a):
-    """PENDING DECISION (see findings): QHY ORs (a div 4) into 0x30B0 bits 5-4 and
-    overwrites 0x3EE4 with (a mod 4) << 8. This test follows QHY."""
-    before_30b0 = live.sensor.get(0x30B0)
+    """Analog gain a sets 0x30B0 bits 5-4 = a div 4 and 0x3EE4 bits 9-8 = a mod 4,
+    keeping the other bits, so gain can go down as well as up (spec: Gain). After A0
+    the registers hold 0x5330 and 0xD308 (the init values with maximum gain)."""
     live.set_gain(a, 0x40, 0x40, 0x40)
-    assert live.sensor.get(0x30B0) == before_30b0 | ((a // 4) << 4)
-    assert live.sensor.get(0x3EE4) == (a % 4) << 8
+    assert live.sensor.get(0x30B0) == 0x5300 | ((a // 4) << 4)
+    assert live.sensor.get(0x3EE4) == 0xD008 | ((a % 4) << 8)
+
+
+@pytest.mark.deviates(["qhy-android"], QHY_GAIN)
+def test_a4_gain_goes_down_and_up(live):
+    live.set_gain(0, 0x40, 0x40, 0x40)
+    assert live.sensor.get(0x30B0) & 0x0030 == 0
+    assert live.sensor.get(0x3EE4) == 0xD008
+    live.set_gain(15, 0x40, 0x40, 0x40)
+    assert live.sensor.get(0x30B0) & 0x0030 == 0x0030
+    assert live.sensor.get(0x3EE4) == 0xD308
 
 
 # --- A5 line length -------------------------------------------------------------
