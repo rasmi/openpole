@@ -95,6 +95,26 @@ def test_12_sequence(desktop, arm):
 
 
 @pytest_2015
+def test_12_when_pa0_already_low(desktop):
+    """The trigger checks PA0's level: if PA0 is already low between frames, the 5 ms
+    wait starts at once instead of at the next frame start (spec: EP1 single-shot)."""
+    assert desktop.ep1(0x10, *be(250, 4))
+    desktop.run_ms(2)
+    assert desktop.ep1(0x11)
+    desktop.run_ms(2)
+    n = len(desktop.bench.fv_falls)
+    while len(desktop.bench.fv_falls) == n:
+        desktop.bench.run_us(100)
+    desktop.bench.run_us(200)          # inside the gap after a frame start
+    m = desktop.mark()
+    t0 = desktop.bench.now_us()
+    assert desktop.ep1(0x12)
+    t_off = desktop.run_until_frozen(m, limit_ms=200, step_ms=0.5)
+    assert abs((t_off - t0) - 5_000) <= 1_000
+    assert not [t for t, _, _ in desktop.fv_falls_since(m) if t < t_off]
+
+
+@pytest_2015
 @pytest.mark.parametrize("e,steps", [(250, [250, 150, 50]), (101, [101, 1])])
 def test_hold_steps_reported(desktop, e, steps):
     m, t0 = ep1_shot(desktop, e)

@@ -227,3 +227,31 @@ def test_ep1_in_reports_hold_in_us(armed):
     assert len(d) == 8 and d[:4] == bytes(4)
     rem = int.from_bytes(d[4:], "big")
     assert 1_000_000 < rem < 1_476_000, rem
+
+
+# --- D3 during a single shot ----------------------------------------------------------------
+
+@pytest.mark.slow
+@pytest.mark.deviates(["qhy-android"], "QHY's D3 progress counts busy-loop passes, not milliseconds")
+def test_d3_progress_counts_milliseconds_held(armed):
+    """Spec: D3 bytes 14-17."""
+    e = 2_000_000
+    hold = ss_hold_ms(e, 12)
+    armed.set_exposure(e)
+    m, t0 = trigger(armed)
+    t_off = armed.run_until_frozen(m, limit_ms=2_000, step_ms=5)
+    armed.run_ms(500)
+    held = (armed.bench.now_us() - t_off) / 1000
+    assert abs(armed.d3().ss_counter - held) <= 3
+    armed.run_until_freezes(m, 1, limit_ms=3_000)
+    assert armed.d3().ss_counter == hold
+
+
+@pytest.mark.slow
+def test_d3_effective_exposure_includes_hold(armed):
+    """Spec: D3 bytes 18-21 = lines x t + hold ms x 1,000 for a single shot."""
+    e = 2_000_000
+    armed.set_exposure(e)
+    m, t0 = trigger(armed)
+    armed.run_until_frozen(m, limit_ms=2_000, step_ms=5)
+    assert armed.d3().effective_us == 2000 * line_time_us(LLP, 12) + ss_hold_ms(e, 12) * 1000

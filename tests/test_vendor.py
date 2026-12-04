@@ -48,6 +48,26 @@ def test_b3_starts_streaming(device):
     assert all(f.marker[:4] == MARKER for f in full)
 
 
+def test_b3_marks_at_once_with_a_partial_first_frame(device):
+    """The frame start latched before B3 fires at once: a marker mid-frame, then a
+    partial frame, then full frames (spec: B3; kept for compatibility)."""
+    for s in load_init_sequence():
+        if s["kind"] == "write":
+            device.bb(int(s["register"], 16), int(s["value"], 16))
+    device.run_ms(300)
+    m = device.mark()
+    t0 = device.bench.now_us()
+    assert device.vout(0xB3).ok
+    device.run_ms(400)
+    marks = [e.t_us for e in device.markers_since(m)]
+    assert marks and marks[0] - t0 < 1_000, "a marker right away"
+    falls = [t for t, _, _ in device.fv_falls_since(m)]
+    assert marks[0] < falls[0], "before the next frame start"
+    frames = device.frames(m)
+    assert 0 < frames[0].nbytes < 1280 * 960
+    assert all(f.nbytes == 1280 * 960 for f in frames[1:3])
+
+
 # --- B4 / B5 / B6 / B8 (2015 only) ----------------------------------------------------------
 
 @pytest.mark.requires("2015-requests")

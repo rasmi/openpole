@@ -220,6 +220,42 @@ def test_leaving_long_mode_writes_zero_first(live):
     assert live.sensor_writes(m2["writes"]) == [(0x3012, 0), (0x3012, exposure_lines(1_000_000, mhz=48))]
 
 
+@pytest.mark.slow
+@pytest.mark.requires("d1")
+def test_long_to_long_change(live):
+    """Changing one long exposure to another rewrites 0x3012 = 65,000, ends the freeze
+    in progress and skips the next marker (spec: Exposure, E > T)."""
+    live.set_clock(2)
+    m = live.mark()
+    live.set_exposure(long_exposure_for(48, extra_ms=500))
+    live.run_until_frozen(m)
+    live.run_ms(100)
+    m2 = live.mark()
+    t_cmd = live.bench.now_us()
+    live.set_exposure(long_exposure_for(48, extra_ms=800))
+    assert live.sensor_writes(m2["writes"]) == [(0x3012, 65000)]
+    fr = live.freezes(m)[-1]
+    assert fr[1] is not None and fr[1] - t_cmd < 5_000, "the freeze in progress ends"
+    assert live.d3().long_mode == 1
+    live.run_ms(16_000)
+    falls = _first_falls_after(live, m2, t_cmd, 2)
+    assert len(falls) == 2
+    assert not live.marked(m2, falls[0]) and live.marked(m2, falls[1])
+
+
+@pytest.mark.requires("d1")
+@pytest.mark.deviates(["qhy-android"], QHY_THRESHOLD)
+@pytest.mark.parametrize("mhz,n", [(12, 0), (24, 1), (48, 2)])
+def test_d3_effective_exposure_includes_freeze(live, mhz, n):
+    """D3 bytes 18-21 report 65,000 x L / f + N x 1,000: the exposure including the
+    freeze, within 0.5 ms of E."""
+    live.set_clock(n)
+    e = long_exposure_for(mhz, extra_ms=2_345) + 400
+    live.set_exposure(e)
+    t = threshold_us(mhz=mhz)
+    assert live.d3().effective_us == int(t + freeze_ticks(e, mhz=mhz) * 1000)
+
+
 @pytest.mark.requires("d1")
 def test_short_exposure_change_does_not_skip(live):
     m = live.mark()
