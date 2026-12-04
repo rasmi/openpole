@@ -41,8 +41,8 @@ You need Python 3.10+, pytest and a C compiler (the bench builds
 `bench/build/libfx2core.so` on first use; set `CC` to choose the compiler).
 
 ```
-pip install pytest
-pytest tests --firmware build/openpole.hex
+pip install pytest pytest-xdist
+pytest tests -n auto --firmware build/openpole.hex
 ```
 
 Options:
@@ -54,6 +54,8 @@ Options:
 - `--usb-id VID:PID` sets the USB ID the build reports (default `1209:0001`,
   the pid.codes test ID).
 - `-m "not slow"` skips the tests that emulate long exposures.
+- `-n auto` (from pytest-xdist) runs the tests in parallel, one worker per CPU.
+  Leave it out to run them one at a time.
 
 ## License
 

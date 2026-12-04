@@ -17,11 +17,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y sdcc
-          pip install pytest
+          pip install pytest pytest-xdist
       - name: Build the firmware
         run: make
       - name: Run the conformance suite
         run: make test
+        env:
+          PYTEST_ADDOPTS: -n auto
       - uses: actions/upload-artifact@v7
         with:
           name: openpole-firmware

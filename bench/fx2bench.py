@@ -54,7 +54,7 @@ def _build_lib() -> ctypes.CDLL:
     lib = out_dir / "libfx2core.so"
     if not lib.exists() or lib.stat().st_mtime < max(src.stat().st_mtime, hdr.stat().st_mtime):
         cc = os.environ.get("CC", "cc")
-        tmp = lib.with_suffix(".so.tmp")
+        tmp = lib.with_suffix(f".so.{os.getpid()}.tmp")  # unique per process: pytest -n builds in parallel
         subprocess.run([cc, "-O2", "-shared", "-fPIC", str(src), "-o", str(tmp)], check=True)
         tmp.replace(lib)
     dll = ctypes.CDLL(str(lib))
