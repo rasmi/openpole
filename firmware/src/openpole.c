@@ -52,7 +52,7 @@ static volatile __xdata uint32_t ss_left_us;
 static volatile __xdata uint32_t ss_elapsed;     /* D3 progress counter */
 
 /* EP1 single-shot (2015 behavior). */
-enum { E1_IDLE, E1_WAIT_HIGH, E1_WAIT_LOW, E1_DELAY, E1_HOLD };
+enum { E1_IDLE, E1_WAIT_LOW, E1_DELAY, E1_HOLD };
 static volatile __data uint8_t e1_state;
 static volatile __bit e1_final;
 static volatile __xdata uint32_t e1_exposure_ms; /* EP1 10 */
@@ -385,7 +385,7 @@ static void apply_exposure(void) __reentrant {
     n = d / 1000 + ((d % 1000) * clock_mhz + 500UL * clock_mhz - t_rem) / (1000UL * clock_mhz);
     cit = 65000;
     sensor_write(0x3012, cit);
-    effective_us = 65000UL * line_time_us() + n * 1000;
+    effective_us = t_floor + n * 1000;
     set_freeze(n);
   }
 }
@@ -463,7 +463,7 @@ static void ep1_command(void) __reentrant {
     __critical {
       e1_r = e1_exposure_ms;
       ep1_value = e1_r;
-      e1_state = E1_WAIT_HIGH;
+      e1_state = E1_WAIT_LOW;
     }
     break;
   case 0xFF:
@@ -782,7 +782,6 @@ static void handle_vendor(void) __reentrant {
   case 0xB3:
     recv(wLength);
     FIFO_STOP_RESET();
-    IE0 = 0;
     EX0 = 1;
     break;
   case 0xB4:
@@ -876,10 +875,8 @@ static void poll(void) __reentrant {
     EX0 = 0;
     ss_state = SS_IDLE;
   }
-  /* EP1 single shot: wait for a frame start (PA0 falls), then 5 ms */
-  if(e1_state == E1_WAIT_HIGH && PA0) {
-    e1_state = E1_WAIT_LOW;
-  } else if(e1_state == E1_WAIT_LOW && !PA0) {
+  /* EP1 single shot: wait for PA0 to be low (a frame start), then 5 ms */
+  if(e1_state == E1_WAIT_LOW && !PA0) {
     __critical {
       TICK_RESTART();
       e1_delay = 5;
