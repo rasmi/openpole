@@ -151,8 +151,12 @@ def test_a6_ends_freeze_early(live, sub):
 
 @pytest.mark.slow
 @pytest.mark.requires("d1")
-@pytest.mark.parametrize("sub", [0x11, 0x22])
-def test_a6_11_22_clear_d2_remaining(live, sub):
+@pytest.mark.parametrize("sub", [0x11, 0x22] + [
+    pytest.param(s, marks=pytest.mark.deviates(["qhy-android"], "QHY's A6 66 and FF end the freeze without "
+                                               "clearing the countdown, so D2 keeps the old value"))
+    for s in (0x66, 0xFF)])
+def test_a6_early_end_clears_d2_remaining(live, sub):
+    """Behavior deviation for 66 and FF (spec: Clock freeze)."""
     live.set_clock(2)
     m = live.mark()
     live.set_exposure(long_exposure_for(48, extra_ms=3_000))
@@ -160,25 +164,6 @@ def test_a6_11_22_clear_d2_remaining(live, sub):
     live.run_ms(200)
     live.a6(sub)
     assert live.d2().remaining_us == 0
-
-
-@pytest.mark.slow
-@pytest.mark.requires("d1")
-@pytest.mark.parametrize("sub", [0x66, 0xFF])
-def test_a6_66_ff_leave_d2_remaining(live, sub):
-    """66 and FF end the freeze without clearing the countdown, so D2 keeps reporting
-    its last value (copied from QHY; spec: Clock freeze)."""
-    live.set_clock(2)
-    m = live.mark()
-    live.set_exposure(long_exposure_for(48, extra_ms=3_000))
-    live.run_until_frozen(m)
-    live.run_ms(200)
-    before = live.d2().remaining_us
-    live.a6(sub)
-    after = live.d2().remaining_us
-    assert 0 < after <= before and before - after <= 5_000, (before, after)
-    live.run_ms(5)
-    assert live.d2().remaining_us == after, "the countdown stops"
 
 
 def _first_falls_after(dev, m, t, n):
