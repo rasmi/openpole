@@ -7,10 +7,30 @@ OpenPole was developed by describing the behavior of QHY's original firmware
 in a spec, building an emulated test bench and conformance suite from that
 spec, and writing new firmware against them.
 
+## Building
+
+You need GNU make, git and [SDCC](https://sdcc.sourceforge.net/) 4.2.0 (Debian 12:
+`apt install sdcc`). Other SDCC versions are refused unless you pass
+`ANY_SDCC=1`, so that a build is reproducible.
+
+```
+make                                   # builds build/openpole.hex
+make USB_VID=0x1209 USB_PID=0x0001     # the USB ID to report (this is the default)
+make test                              # builds, then runs the conformance suite
+```
+
+The build fetches [libfx2](https://codeberg.org/GlasgowEmbedded/libfx2) (0BSD)
+at a pinned commit. To build offline, pass `LIBFX2=path/to/libfx2/firmware/library`
+pointing at a checkout of that commit.
+
+The host loads the firmware into the FX2's RAM over USB at every power-up;
+it is never flashed.
+
 ## Layout
 
 | Path | What it is |
 |------|------------|
+| `firmware/src/` | The firmware (C, SDCC). |
 | `bench/` | An emulator of the FX2LP (8051 core, USB, slave FIFO, timers, I2C) with a timing model of the sensor and EEPROM, driven from Python. |
 | `tests/` | The conformance suite: pytest tests that talk to a firmware image over the emulated USB bus and check what comes out on USB, I2C and the chip's pins. |
 | `data/init_sequence.csv` | The sensor setup sequence (every step of D1 A0). |
@@ -22,7 +42,7 @@ You need Python 3.10+, pytest and a C compiler (the bench builds
 
 ```
 pip install pytest
-pytest tests --firmware path/to/openpole.hex
+pytest tests --firmware build/openpole.hex
 ```
 
 Options:
