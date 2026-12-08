@@ -513,8 +513,8 @@ static void cmd_a0(uint8_t new_mode) __reentrant {
   /* After RESET_BAR rises the sensor initialises for 150,000 EXTCLK cycles before it may be
    * configured (MT9M034 datasheet Rev B, p.54, Table 24 t5). EXTCLK is CLKOUT, so that is
    * 3.1 ms at 48 MHz, 6.25 at 24 and 12.5 at 12: wait for the slowest. Without this wait the
-   * first sequencer writes landed inside that time, and on the real camera a second A0 (at
-   * 24 MHz) left the sensor running with no frame signal (hw/INCIDENT-2026-12-08.md). */
+   * first sequencer writes landed inside that time. (It is not what breaks a second A0 on
+   * the real camera: see hw/INCIDENT-2026-12-08.md.) */
   delay_ms(13);
 
   for(i = 0; i < INIT_SETUP_LEN; i++)

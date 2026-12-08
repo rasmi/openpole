@@ -97,8 +97,7 @@ def test_a0_waits_for_sensor_init(device):
 @pytest.mark.deviates(["qhy-android", "qhy-2015"],
                        "QHY waits about 5 ms after the reset, short of the 6.25 ms needed at 24 MHz")
 def test_a0_again_while_streaming_waits_for_sensor_init(live):
-    """PoleFaster's reconnect: A0 again on a camera that is streaming, now at 24 MHz.
-    On the real camera this left the sensor running with no frame signal (2026-12-08)."""
+    """PoleFaster's reconnect: A0 again on a camera that is streaming, now at 24 MHz."""
     live.run_ms(500)
     m = live.mark()
     live.init(0, 1, 1, settle_ms=400)
