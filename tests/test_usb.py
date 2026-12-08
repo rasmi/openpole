@@ -183,9 +183,7 @@ def test_suspend_stops_the_oscillator_and_the_sensor(live):
     oscillator (SUSPEND, then PCON.0), which stops CLKOUT and with it the sensor: a
     bus-powered device has to be down to suspend current within 10 ms of the bus going idle
     (USB 2.0, 7.2.3). QHY's firmware does it 15 us after the interrupt. When the bus
-    resumes, streaming carries on. On the real camera, short unplugs failed while ours did
-    not suspend, and QHY's firmware came back from the same unplug
-    (hw/INCIDENT-2026-12-08.md)."""
+    resumes, streaming carries on."""
     b = live.bench
     live.run_ms(300)
     b.suspend()                                    # SUSP, then 5 ms

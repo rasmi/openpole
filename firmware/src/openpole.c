@@ -262,10 +262,9 @@ void isr_EP1IN(void) __interrupt {
  * milliseconds of the cable being pulled, while its supply is still decaying. QHY's firmware
  * (the Cypress framework's EZUSB_Susp) answers it by stopping the oscillator, which stops
  * the CPU, CLKOUT and so the sensor; the stock loader does the same by itself (TRM 6.2,
- * CPU in reset). Ours did not suspend at all: on the real camera, short unplugs after
- * streaming then failed to enumerate, while QHY's firmware came back from the same one
- * (hw/INCIDENT-2026-12-08.md). A bus-powered device must also be down to suspend current
- * within 10 ms of the bus going idle (USB 2.0, 7.2.3). */
+ * CPU in reset). Ours did not suspend at all. A bus-powered device must be down to suspend
+ * current within 10 ms of the bus going idle (USB 2.0, 7.2.3). Adding this did not stop
+ * short unplugs failing on the real camera (hw/INCIDENT-2026-12-08.md). */
 static volatile __bit suspend_pending;
 
 void isr_SUSPEND(void) __interrupt {
