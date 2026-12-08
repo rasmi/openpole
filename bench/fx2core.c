@@ -527,7 +527,7 @@ static void xwrite(fx2_t *m, uint16_t a, uint8_t v) {
         if (e) { e->a = n; for (int i = 0; i < 16; i++) e->data[i] = m->x[0xF000 + i]; }
         return;
     }
-    case X_SUDPTRL: m->x[a] = v; attn(m, A_SUDPTR, a); return;
+    case X_SUDPTRL: m->x[a] = v & 0xFE; attn(m, A_SUDPTR, a); return;   /* bit 0 reads 0: word-aligned only (TRM 15) */
     case X_USBCS: m->x[a] = (m->x[a] & 0x80) | (v & 0x0F); attn(m, A_USBCS, a); return;
     case X_USBFRAMEH: case X_USBFRAMEL: case X_MICROFRAME: case X_INT2IVEC: case X_INT4IVEC: case X_REVID: return;
     default: {

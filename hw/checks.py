@@ -182,9 +182,21 @@ def step_b3(a):
     import csv
     cam = P.Camera()
     rows = list(csv.DictReader(open(Path(__file__).resolve().parent.parent / "data" / "init_sequence.csv")))
+    # A "read-modify" row means the next write to that register ORs its value into what
+    # the sensor holds (0x30B0, 0x3EE4). Writing the value as is clears the PLL bypass bit
+    # of 0x30B0: on hardware the sensor then runs its PLL at ~176 MHz, far past the
+    # FX2's 48 MHz IFCLK limit, and nothing reaches the FIFO (2026-12-08).
+    rmw = set()
     for r in rows:
-        if r["kind"] == "write":
-            cam.vout(0xBB, 0, int(r["register"], 16), P.be(int(r["value"], 16), 2))
+        reg = int(r["register"], 16) if r["kind"] in ("write", "read-modify") else None
+        if r["kind"] == "read-modify":
+            rmw.add(reg)
+        elif r["kind"] == "write":
+            v = int(r["value"], 16)
+            if reg in rmw:
+                v |= cam.reg(reg)
+                rmw.discard(reg)
+            cam.vout(0xBB, 0, reg, P.be(v, 2))
     time.sleep(0.4)
     s = cam.start_stream()
     time.sleep(0.3)
@@ -346,11 +358,14 @@ def step_stock(a):
     present = [vp for vp in P.list_ids() if vp in known]
     print("Unplug the camera now, wait at least 2 minutes, then plug it back in.", flush=True)
     t0 = time.monotonic()
-    gone = P.wait_gone(present[0], 300) if present else 0.0
+    gone = P.wait_gone(present[0], 600) if present else 0.0
+    t_gone = time.monotonic()
     back = P.wait_for([P.STOCK], a.timeout)
     emit("stock", {"before": [f"{v:04x}:{p:04x}" for v, p in present],
                    "unplugged_after_s": None if gone is None else round(gone, 1),
-                   "stock_back": bool(back), "waited_s": round(time.monotonic() - t0, 1)})
+                   "stock_back": bool(back),
+                   "unplugged_for_s": round(time.monotonic() - t_gone, 1) if back else None,
+                   "waited_s": round(time.monotonic() - t0, 1)})
 
 
 def main():

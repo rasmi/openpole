@@ -114,6 +114,10 @@ def test_descriptor_truncated_to_wlength(device):
     assert r.ok and len(r.data) == 9
 
 
+@pytest.mark.deviates(["qhy-android", "qhy-2015"],
+                       "QHY's full-speed configuration descriptor sits at an odd address, and SUDPTR "
+                       "ignores bit 0 (TRM 15), so it comes out one byte early. Seen on hardware "
+                       "on 2026-12-08 in the 2015 build's other-speed descriptor")
 def test_full_speed_enumeration(make_device, profile):
     dev = make_device(speed="full")
     d = dev.power_on()

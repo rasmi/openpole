@@ -158,12 +158,13 @@ class Stream:
 
     def _cb(self, tr):
         st = tr.getStatus()
-        if st == usb1.TRANSFER_COMPLETED:
-            n = tr.getActualLength()
-            if n:
-                with self.lock:
-                    self.chunks.append(Chunk(time.monotonic(), bytes(tr.getBuffer()[:n]), st))
-        elif st not in (usb1.TRANSFER_CANCELLED, usb1.TRANSFER_TIMED_OUT):
+        # Keep the bytes of cancelled transfers too: otherwise a trickle smaller than
+        # one transfer would vanish at stop() and look like "no data".
+        n = tr.getActualLength()
+        if n and st in (usb1.TRANSFER_COMPLETED, usb1.TRANSFER_CANCELLED, usb1.TRANSFER_TIMED_OUT):
+            with self.lock:
+                self.chunks.append(Chunk(time.monotonic(), bytes(tr.getBuffer()[:n]), st))
+        if st not in (usb1.TRANSFER_COMPLETED, usb1.TRANSFER_CANCELLED, usb1.TRANSFER_TIMED_OUT):
             self.errors += 1
         if self.running and st != usb1.TRANSFER_CANCELLED:
             try:
