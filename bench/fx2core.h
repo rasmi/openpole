@@ -90,6 +90,7 @@ typedef struct {
     int suspended;
     int susp_reg;             /* SUSPEND (0xE681) written since the last wakeup */
     int osc_off;              /* oscillator stopped: CPU, timers, CLKOUT and I2C halt (TRM 6.2) */
+    uint64_t osc_off_wall;    /* wall time the oscillator last stopped */
 
     /* I2C master */
     int i2c_state;            /* 0 idle, 1 start pending, 2 write mode, 3 read mode */

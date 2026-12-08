@@ -67,7 +67,7 @@ def _build_lib() -> ctypes.CDLL:
     for name in ("fx2_xmem", "fx2_iram", "fx2_sfrmem", "fx2_cov"):
         getattr(dll, name).argtypes = [P]
         getattr(dll, name).restype = ctypes.POINTER(ctypes.c_uint8)
-    for name in ("fx2_wall", "fx2_cycles", "fx2_pclk"):
+    for name in ("fx2_wall", "fx2_cycles", "fx2_pclk", "fx2_osc_off_wall"):
         getattr(dll, name).argtypes = [P]
         getattr(dll, name).restype = ctypes.c_uint64
     dll.fx2_pc.argtypes = [P]
@@ -574,10 +574,21 @@ class Bench:
         """The FX2's oscillator is stopped (USB suspend, TRM 6.2): no CPU, timers or CLKOUT."""
         return bool(self.L.fx2_get(self.m, 14))
 
-    def suspend(self):
+    def suspend(self, within_us: float = 7000, step_us: float = 50):
+        """The bus goes idle. The FX2 raises SUSP after 3 ms of it (TRM 6.2), and USB 2.0 7.2.3
+        wants suspend current within 10 ms of it, so the firmware has 7 ms from the interrupt.
+        Runs until the oscillator stops or within_us has passed. suspend_irq_us is when SUSP
+        was raised; suspend_stopped_us is when the oscillator stopped, or None."""
         self.L.fx2_setv(self.m, 10, 1)
         self.L.fx2_irq(self.m, 0xE65D, 0x08)       # SUSP
-        self.run_us(5000)
+        self.suspend_irq_us = self.now_us()
+        self.suspend_stopped_us = None
+        end = self.suspend_irq_us + within_us
+        while self.now_us() < end:
+            self.run_us(step_us)
+            if self.oscillator_stopped:
+                self.suspend_stopped_us = self.L.fx2_osc_off_wall(self.m) / TICKS_PER_US
+                break
 
     def resume(self):
         self.L.fx2_setv(self.m, 10, 0)

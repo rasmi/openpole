@@ -263,8 +263,8 @@ void isr_EP1IN(void) __interrupt {
  * (the Cypress framework's EZUSB_Susp) answers it by stopping the oscillator, which stops
  * the CPU, CLKOUT and so the sensor; the stock loader does the same by itself (TRM 6.2,
  * CPU in reset). Ours did not suspend at all. A bus-powered device must be down to suspend
- * current within 10 ms of the bus going idle (USB 2.0, 7.2.3). Adding this did not stop
- * short unplugs failing on the real camera (hw/INCIDENT-2026-12-08.md). */
+ * current within 10 ms of the bus going idle (USB 2.0, 7.2.3). Suspending alone did not stop
+ * short unplugs failing on the real camera (hw/INCIDENT-2026-12-08.md); see sensor_standby. */
 static volatile __bit suspend_pending;
 
 void isr_SUSPEND(void) __interrupt {
@@ -542,10 +542,8 @@ static void ep1_command(void) __reentrant {
 /* D1 commands                                                              */
 /* ------------------------------------------------------------------------ */
 
-static void cmd_a0(uint8_t new_mode) __reentrant {
-  uint16_t i;
-
-  /* stop whatever runs */
+/* Stop the frame interrupt, every exposure state machine and any clock freeze (CLKOUT on). */
+static void stop_all(void) __reentrant {
   EX0 = 0;
   __critical {
     ss_state = SS_IDLE;
@@ -554,6 +552,40 @@ static void cmd_a0(uint8_t new_mode) __reentrant {
     skip_marker = 0;
   }
   end_freeze();
+}
+
+/* Put the sensor in soft standby, its state at power-on, before USB suspend stops the clock.
+ *
+ * TRM 6.2: firmware answers the suspend interrupt by first shutting off external
+ * power-consuming devices, then setting PCON.0. The MT9M034 must leave streaming before its
+ * supplies go (datasheet Rev B, p.55, power-down sequence), and its clock may be stopped only
+ * in standby (p.27). A pulled cable reaches the FX2 as a suspend, so this is also the last
+ * thing that runs before the camera loses power. Neither QHY's firmware nor ours did it: both
+ * stopped the clock with the sensor streaming, or with it frozen mid-exposure, and both failed
+ * short unplugs on the real camera, which the stock camera, whose sensor is never started,
+ * came back from (hw/INCIDENT-2026-12-08.md).
+ *
+ * A hard reset returns every register to its default, and 150,000 EXTCLKs after RESET_BAR
+ * rises the sensor is in soft standby (p.54, steps 5 and 6). At 48 MHz that is 1 ms plus
+ * 3.1 ms, inside the 7 ms that USB 2.0 7.2.3 leaves after the suspend interrupt (10 ms from
+ * the bus going idle; the interrupt comes after 3). The settings are gone, so after a resume
+ * D2 byte 34 reads 0 and the app runs A0 again. */
+static void sensor_standby(void) __reentrant {
+  stop_all();
+  FIFO_STOP_RESET();
+  PA3 = 0;                        /* where each of our stop paths leaves it */
+  sensor_ready = 0;
+  set_clock(48, true);
+  PA1 = 0;                        /* RESET_BAR: at least 1 ms (p.54, step 5) */
+  delay_ms(1);
+  PA1 = 1;
+  delay_us(150000U / 48);         /* t5: 150,000 EXTCLKs at 48 MHz */
+}
+
+static void cmd_a0(uint8_t new_mode) __reentrant {
+  uint16_t i;
+
+  stop_all();
   mode = new_mode;
   sensor_ready = 0;
 
@@ -1029,6 +1061,7 @@ int main(void) {
   for(;;) {
     if(suspend_pending) {
       suspend_pending = 0;
+      sensor_standby();
       usb_suspend();
     }
     if(setup_pending) {

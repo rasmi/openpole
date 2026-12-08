@@ -3,7 +3,7 @@ import struct
 
 import pytest
 
-from pm import CPUCS_ADDR, LOADER_REQUEST
+from pm import CPUCS_ADDR, LOADER_REQUEST, threshold_us
 
 
 def decode_string(d: bytes) -> str:
@@ -166,11 +166,15 @@ def test_unknown_vendor_requests_stall(device, req):
     assert device.vout(req, 0, 0, b"").status == "stall"
 
 
+SUSPEND_WITHIN = ("the oscillator did not stop within 7 ms of the suspend interrupt "
+                  "(USB 2.0 7.2.3: 10 ms from the bus going idle; the interrupt comes after 3)")
+
+
 def test_suspend_stops_the_oscillator(device):
     """Right after boot, too: suspend stops the oscillator; resume brings the device back."""
     b = device.bench
     b.suspend()
-    assert b.oscillator_stopped, "no suspend within 5 ms of the suspend interrupt"
+    assert b.oscillator_stopped, SUSPEND_WITHIN
     b.resume()
     assert not b.oscillator_stopped
     assert device.control(0x80, 8, 0, 0, 1).ok
@@ -182,22 +186,98 @@ def test_suspend_stops_the_oscillator_and_the_sensor(live):
     bus, which is also what it sees when the cable is pulled. The firmware must then stop the
     oscillator (SUSPEND, then PCON.0), which stops CLKOUT and with it the sensor: a
     bus-powered device has to be down to suspend current within 10 ms of the bus going idle
-    (USB 2.0, 7.2.3). QHY's firmware does it 15 us after the interrupt. When the bus
-    resumes, streaming carries on."""
+    (USB 2.0, 7.2.3). After resume the camera answers again."""
     b = live.bench
     live.run_ms(300)
-    b.suspend()                                    # SUSP, then 5 ms
-    assert b.oscillator_stopped, "no suspend within 5 ms of the suspend interrupt"
+    b.suspend()
+    assert b.oscillator_stopped, SUSPEND_WITHIN
     m = live.mark()
     live.run_ms(1000)
     assert len(b.sensor_frames) == m["frames"], "the sensor kept running: CLKOUT did not stop"
     assert not live.markers_since(m)
     b.resume()
     assert not b.oscillator_stopped
+    assert live.control(0x80, 8, 0, 0, 1).ok
+
+
+SENSOR_INIT_EXTCLKS = 150_000   # MT9M034 datasheet Rev B, p.54, Table 24 t5
+QHY_SENSOR_LEFT_ON = "QHY's firmware stops the clock with the sensor still configured"
+
+
+def reach(live, state):
+    """streaming: video at 24 MHz. frozen: a long exposure at 48 MHz, CLKOUT off."""
+    if state == "streaming":
+        live.run_ms(300)
+        return
+    live.set_clock(2)
+    m = live.mark()
+    live.set_exposure(int(threshold_us(mhz=48)) + 3_000_000)
+    live.run_until_frozen(m)
+    live.run_ms(100)
+    assert not live.cpucs & 0x02, "CLKOUT should be off during the freeze"
+
+
+@pytest.mark.requires("d1")
+@pytest.mark.deviates(["qhy-android"], QHY_SENSOR_LEFT_ON)
+@pytest.mark.parametrize("state", ["streaming", pytest.param("frozen", marks=pytest.mark.slow)])
+def test_suspend_puts_the_sensor_in_standby_first(live, state):
+    """TRM 6.2: on suspend, firmware first shuts off external power-consuming devices, then
+    sets PCON.0. The MT9M034 must leave streaming before its supplies go (datasheet Rev B,
+    p.55) and its clock may stop only in standby (p.27); a pulled cable reaches the FX2 as a
+    suspend. So: RESET_BAR (PA1) low for at least 1 ms (p.54, step 5) with CLKOUT running,
+    then 150,000 EXTCLKs after it rises (t5, into soft standby) before the oscillator stops,
+    all within 7 ms of the interrupt. QHY's firmware and ours before this failed short
+    unplugs on the real camera; stock, whose sensor is never started, did not
+    (hw/INCIDENT-2026-12-08.md)."""
+    b = live.bench
+    reach(live, state)
+    m = live.mark()
+    resets = live.sensor.hard_resets
+    b.suspend()
+    t_irq, t_stop = b.suspend_irq_us, b.suspend_stopped_us
+    assert t_stop is not None, SUSPEND_WITHIN
+
+    pa1 = live.pin_changes("A", 1, m)
+    lows = [t for t, lvl in pa1 if lvl == 0]
+    assert lows, "RESET_BAR never went low"
+    t_low = lows[0]
+    t_high = next(t for t, lvl in pa1 if t > t_low and lvl == 1)
+    assert t_high - t_low >= 1000, f"RESET_BAR low for {t_high - t_low:.0f} us, the datasheet asks for 1 ms"
+    assert t_stop > t_high and live.pin("A", 1, t_stop) == 1
+    assert live.sensor.hard_resets == resets + 1
+    assert not live.sensor.get(0x301A) & 0x0004, "the sensor is still set to stream"
+
+    assert b.cpucs_at(t_low) & 0x02, "CLKOUT must run while the sensor is reset"
+    changes = [v for t, v, _ in b.cpucs_log if t_low <= t < t_stop]
+    assert all(v & 0x02 for v in changes), "CLKOUT stopped before the oscillator did"
+    speeds = {(v >> 3) & 3 for v in changes} | {(b.cpucs_at(t_high) >> 3) & 3}
+    assert len(speeds) == 1, "the clock changed during the sensor's initialisation"
+    mhz = {0: 12, 1: 24, 2: 48}[speeds.pop()]
+    t5 = SENSOR_INIT_EXTCLKS / mhz
+    assert t_stop - t_high >= t5, (
+        f"oscillator stopped {t_stop - t_high:.0f} us after RESET_BAR rose at {mhz} MHz; "
+        f"the sensor needs {t5:.0f} us to reach standby")
+
+
+@pytest.mark.requires("d1")
+@pytest.mark.deviates(["qhy-android"], "QHY's D2 has no byte 34 (sensor_ready)")
+def test_resume_asks_for_a0_again(live):
+    """The sensor's settings are gone after a suspend, so D2 byte 34 reads 0, nothing streams,
+    and a new A0 brings the frames back."""
+    b = live.bench
+    live.run_ms(300)
+    assert live.d2().sensor_ready == 1
+    b.suspend()
+    b.resume()
+    assert live.d2().sensor_ready == 0
     m = live.mark()
     live.run_ms(600)
-    assert [f for f in live.frames(m) if f.complete], "no frames after resume"
-    assert live.control(0x80, 8, 0, 0, 1).ok
+    assert not live.markers_since(m)
+    m = live.mark()
+    live.init(0, 1, 1, settle_ms=400)
+    live.run_ms(600)
+    assert [f for f in live.frames(m) if f.complete], "no frames after A0"
+    assert live.d2().sensor_ready == 1
 
 
 def test_bus_reset_and_suspend(device):

@@ -438,7 +438,7 @@ static void sfr_write(fx2_t *m, uint8_t a, uint8_t v) {
             uint8_t wk = m->x[0xE682];
             int pa3 = (SFR(S_OEA) & 8) ? (SFR(S_IOA) >> 3) & 1 : 1;
             int wu2 = (wk & 0x02) && pa3 == ((wk >> 5) & 1);
-            if ((m->suspended || m->susp_reg) && !wu2) m->osc_off = 1;
+            if ((m->suspended || m->susp_reg) && !wu2) { m->osc_off = 1; m->osc_off_wall = m->wall; }
         }
         return;
     case S_IE: case S_IP: case S_EIE: case S_EIP: SFR(a) = v; m->block_irq = 1; return;
@@ -955,6 +955,7 @@ uint8_t *fx2_cov(fx2_t *m) { return m->cov; }
 uint64_t fx2_wall(fx2_t *m) { return m->wall; }
 uint64_t fx2_cycles(fx2_t *m) { return m->cycles; }
 uint64_t fx2_pclk(fx2_t *m) { return m->pclk; }
+uint64_t fx2_osc_off_wall(fx2_t *m) { return m->osc_off_wall; }
 int fx2_pc(fx2_t *m) { return m->pc; }
 void fx2_set_pc(fx2_t *m, int pc) { m->pc = pc; }
 int fx2_halted(fx2_t *m) { return m->halted; }
@@ -988,7 +989,7 @@ void fx2_setv(fx2_t *m, int what, int v) {
     case 10:
         m->suspended = v;
         /* with the CPU in reset the FX2 stops its oscillator by itself (TRM 6.2) */
-        if (v && m->cpu_reset) m->osc_off = 1;
+        if (v && m->cpu_reset) { m->osc_off = 1; m->osc_off_wall = m->wall; }
         if (!v && m->cpu_reset) m->osc_off = 0;
         break;
     case 13: m->halted = v; break;
