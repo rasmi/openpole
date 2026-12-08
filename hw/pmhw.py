@@ -301,7 +301,7 @@ class Camera:
         return {"clock_mhz": r[0], "remaining_us": u32(1), "exposure_us": u32(5),
                 "date": tuple(r[9:12]), "a5": r[16], "buffered": int.from_bytes(r[19:22], "big"),
                 "width": int.from_bytes(r[28:30], "big"), "height": int.from_bytes(r[30:32], "big"),
-                "bpp": r[32], "usb_speed": r[33], "eeprom_10": r[46:48].hex(), "guid": r[48:64].hex(),
+                "bpp": r[32], "usb_speed": r[33], "sensor_ready": r[34], "eeprom_10": r[46:48].hex(), "guid": r[48:64].hex(),
                 "raw": r.hex()}
 
     def d3(self) -> dict:

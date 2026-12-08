@@ -406,7 +406,8 @@ def app_connect(cam, exposure_us: int, gain: int, a0: bool = True) -> dict:
     app_gain(cam, gain)
     cam.a6(0x00)
     d2 = cam.d2()
-    return {"d2_exposure_us": d2["exposure_us"], "usb_speed": d2["usb_speed"], "stream": s}
+    return {"d2_exposure_us": d2["exposure_us"], "usb_speed": d2["usb_speed"],
+            "sensor_ready": d2["sensor_ready"], "stream": s}
 
 
 def frames_for(cam, seconds: float) -> dict:
@@ -437,6 +438,7 @@ def step_phone(a):
     t0 = time.monotonic()
     try:
         res["dbg_before"] = dbg(cam)
+        res["sensor_ready_before"] = cam.d2()["sensor_ready"]   # D2 byte 34 (0 on QHY's)
         if a.phase == "start":
             c = app_connect(cam, 1_000_000, 50)
             c.pop("stream")
