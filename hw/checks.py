@@ -395,11 +395,13 @@ def app_gain(cam, digital: int):
                   0, 2, digital >> 8, digital & 0xFF)
 
 
-def app_connect(cam, exposure_us: int, gain: int) -> dict:
-    """PoleFaster's openStream: reads queued first, D1 A0 0, 500 ms, A3, A4, A6 00, then D2."""
+def app_connect(cam, exposure_us: int, gain: int, a0: bool = True) -> dict:
+    """PoleFaster's openStream: reads queued first, D1 A0 0, 500 ms, A3, A4, A6 00, then D2.
+    With a0=False, a reconnect that leaves the running sensor as it is: A3, A4, A6 00."""
     s = cam.start_stream()
-    cam.init(0)
-    time.sleep(0.5)
+    if a0:
+        cam.init(0)
+        time.sleep(0.5)
     cam.exposure(exposure_us)
     app_gain(cam, gain)
     cam.a6(0x00)
@@ -438,8 +440,14 @@ def step_phone(a):
                 app_gain(cam, 50)
                 res[f"at_{ms}ms"] = frames_for(cam, 2.2 * ms / 1000 + 0.5)
             res["dbg_streaming"] = read_dbg(cam)
+            if a.regs:
+                dump = {f"{r:04X}": cam.reg(r) for base, end in ((0x3000, 0x3100), (0x3100, 0x3200), (0x3E00, 0x3F00))
+                        for r in range(base, end, 2)}
+                Path(a.regs).write_text(json.dumps({"time": time.strftime("%H:%M:%S"), "regs": dump}))
+                res["regs_saved"] = a.regs
         elif a.phase == "reopen":
-            c = app_connect(cam, a.exp, 50)
+            c = app_connect(cam, a.exp, 50, a0=not a.no_a0)
+            res["a0_sent"] = not a.no_a0
             c.pop("stream")
             res["connect"] = c
             for i in range(a.checks):
@@ -482,7 +490,9 @@ def main():
     p = sp.add_parser("stock"); p.add_argument("--timeout", type=float, default=600); p.set_defaults(fn=step_stock)
     p = sp.add_parser("phone"); p.add_argument("phase", choices=["start", "check", "reopen"])
     p.add_argument("--exp", type=int, default=4_000_000); p.add_argument("--checks", type=int, default=4)
-    p.add_argument("--every", type=float, default=5.0); p.set_defaults(fn=step_phone)
+    p.add_argument("--every", type=float, default=5.0); p.add_argument("--no-a0", action="store_true")
+    p.add_argument("--regs", help="start: save sensor registers 0x3000-0x31FF, 0x3E00-0x3EFF here while streaming")
+    p.set_defaults(fn=step_phone)
     a = ap.parse_args()
     a.fn(a)
 
