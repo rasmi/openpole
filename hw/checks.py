@@ -410,9 +410,15 @@ def app_connect(cam, exposure_us: int, gain: int, a0: bool = True) -> dict:
 
 
 def frames_for(cam, seconds: float) -> dict:
-    frames, extra = capture(cam, seconds)
+    s = cam.stream
+    m = s.mark()
+    time.sleep(seconds)
+    chunks = s.take(m)
+    frames, extra = P.split_frames(chunks)
     full = [f for f in frames if f.complete]
-    return {"frames": len(frames), "complete": len(full), "usb_errors": cam.stream.errors,
+    return {"markers": sum(1 for c in chunks if len(c.data) % 512 == 5),
+            "bytes": sum(len(c.data) for c in chunks),
+            "frames": len(frames), "complete": len(full), "usb_errors": cam.stream.errors,
             "mean": round(float(np.frombuffer(full[-1].data, np.uint8).mean()), 2) if full else None}
 
 
@@ -425,11 +431,12 @@ def step_phone(a):
     check:  read only: D2 and 0xE0, to see whether the firmware still answers.
     reopen: the app's reconnect: the whole connect sequence again at 4 s."""
     cam = P.Camera()
-    assert cam.id == P.OPENPOLE, "run on OpenPole (debug build)"
-    res = {"phase": a.phase}
+    qhy = cam.id == P.QHY       # QHY's firmware: same requests, no 0xE0 counters
+    dbg = (lambda c: {"int0": None, "markers": None}) if qhy else read_dbg
+    res = {"phase": a.phase, "firmware": "qhy" if qhy else "openpole"}
     t0 = time.monotonic()
     try:
-        res["dbg_before"] = read_dbg(cam)
+        res["dbg_before"] = dbg(cam)
         if a.phase == "start":
             c = app_connect(cam, 1_000_000, 50)
             c.pop("stream")
@@ -439,7 +446,7 @@ def step_phone(a):
                 cam.exposure(ms * 1000)
                 app_gain(cam, 50)
                 res[f"at_{ms}ms"] = frames_for(cam, 2.2 * ms / 1000 + 0.5)
-            res["dbg_streaming"] = read_dbg(cam)
+            res["dbg_streaming"] = dbg(cam)
             if a.regs:
                 dump = {f"{r:04X}": cam.reg(r) for base, end in ((0x3000, 0x3100), (0x3100, 0x3200), (0x3E00, 0x3F00))
                         for r in range(base, end, 2)}
@@ -451,7 +458,7 @@ def step_phone(a):
             c.pop("stream")
             res["connect"] = c
             for i in range(a.checks):
-                res[f"after_{(i + 1) * a.every:.0f}s"] = {**frames_for(cam, a.every), "dbg": read_dbg(cam)}
+                res[f"after_{(i + 1) * a.every:.0f}s"] = {**frames_for(cam, a.every), "dbg": dbg(cam)}
         else:
             res["d2"] = {k: v for k, v in cam.d2().items() if k != "raw"}
     except Exception as e:  # noqa: BLE001
