@@ -83,7 +83,8 @@ def step_load(a):
     info = P.load_firmware(a.hex)
     t_rel = info.pop("released_at")
     gone = P.wait_gone(P.STOCK, 5)
-    found = P.wait_for([P.OPENPOLE, P.QHY], 10)
+    print("If macOS asks to allow the accessory, click Allow.", flush=True)
+    found = P.wait_for([P.OPENPOLE, P.QHY], a.wait)
     info.update(stock_gone_after_s=None if gone is None else round(gone, 3),
                 new_id=None if not found else f"{found[0][0]:04x}:{found[0][1]:04x}",
                 reenumerated_after_s=None if not found else round(time.monotonic() - t_rel, 3),
@@ -352,7 +353,7 @@ def main():
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="step", required=True)
     sp.add_parser("ids").set_defaults(fn=step_ids)
-    p = sp.add_parser("load"); p.add_argument("hex"); p.set_defaults(fn=step_load)
+    p = sp.add_parser("load"); p.add_argument("hex"); p.add_argument("--wait", type=float, default=90); p.set_defaults(fn=step_load)
     sp.add_parser("info").set_defaults(fn=step_info)
     p = sp.add_parser("init"); p.add_argument("--mode", type=int, default=0); p.set_defaults(fn=step_init)
     p = sp.add_parser("stream"); p.add_argument("--seconds", type=float, default=5); p.add_argument("--save", action="store_true"); p.set_defaults(fn=step_stream)
