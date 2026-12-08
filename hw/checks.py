@@ -356,7 +356,7 @@ def step_stock(a):
     (0xA0 to running firmware halts the CPU; see INCIDENT-2026-12-08.md.)"""
     known = [P.STOCK, P.CYPRESS, P.QHY, P.OPENPOLE]
     present = [vp for vp in P.list_ids() if vp in known]
-    print("Unplug the camera now, wait at least 2 minutes, then plug it back in.", flush=True)
+    print("Unplug the camera now, then plug it back in.", flush=True)
     t0 = time.monotonic()
     gone = P.wait_gone(present[0], 600) if present else 0.0
     t_gone = time.monotonic()
