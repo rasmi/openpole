@@ -70,6 +70,41 @@ def test_a0_reset_pulse(device):
     assert first_write > t_high, "the first sensor write must follow the reset pulse"
 
 
+SENSOR_INIT_EXTCLKS = 150_000   # MT9M034 datasheet Rev B, p.54, Table 24 t5
+
+
+def assert_waits_for_sensor_init(device, m):
+    """No sensor transaction until 150,000 EXTCLK cycles after RESET_BAR (PA1) rises.
+    EXTCLK is CLKOUT, the FX2 clock at that moment."""
+    pa1 = device.pin_changes("A", 1, m)
+    t_low = next(t for t, lvl in pa1 if lvl == 0)
+    t_high = next(t for t, lvl in pa1 if t > t_low and lvl == 1)
+    mhz = None
+    for t, v, _ in device.bench.cpucs_log:
+        if t <= t_high:
+            mhz = {0: 12, 1: 24, 2: 48}[(v >> 3) & 3]
+    wait_us = SENSOR_INIT_EXTCLKS / mhz
+    first = next(tr for tr in device.i2c_since(m) if tr.t_us > t_high)
+    assert first.t_us - t_high >= wait_us, (
+        f"first sensor transaction {first.t_us - t_high:.0f} us after reset at {mhz} MHz; "
+        f"the sensor needs {wait_us:.0f} us")
+
+
+def test_a0_waits_for_sensor_init(device):
+    assert_waits_for_sensor_init(device, a0(device, 0))
+
+
+@pytest.mark.deviates(["qhy-android", "qhy-2015"],
+                       "QHY waits about 5 ms after the reset, short of the 6.25 ms needed at 24 MHz")
+def test_a0_again_while_streaming_waits_for_sensor_init(live):
+    """PoleFaster's reconnect: A0 again on a camera that is streaming, now at 24 MHz.
+    On the real camera this left the sensor running with no frame signal (2026-12-08)."""
+    live.run_ms(500)
+    m = live.mark()
+    live.init(0, 1, 1, settle_ms=400)
+    assert_waits_for_sensor_init(live, m)
+
+
 @pytest.mark.deviates(["qhy-android"], QHY_GAIN)
 def test_a0_mode0_sensor_sequence(device):
     m = a0(device, 0)
