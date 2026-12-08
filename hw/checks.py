@@ -389,6 +389,75 @@ def step_dbg(a):
     cam.close()
 
 
+def app_gain(cam, digital: int):
+    """A4 exactly as PoleFaster sends it: analog 2, then the digital gain, for each channel."""
+    return cam.d1(0xA4, 0, 2, digital >> 8, digital & 0xFF, 0, 2, digital >> 8, digital & 0xFF,
+                  0, 2, digital >> 8, digital & 0xFF)
+
+
+def app_connect(cam, exposure_us: int, gain: int) -> dict:
+    """PoleFaster's openStream: reads queued first, D1 A0 0, 500 ms, A3, A4, A6 00, then D2."""
+    s = cam.start_stream()
+    cam.init(0)
+    time.sleep(0.5)
+    cam.exposure(exposure_us)
+    app_gain(cam, gain)
+    cam.a6(0x00)
+    d2 = cam.d2()
+    return {"d2_exposure_us": d2["exposure_us"], "usb_speed": d2["usb_speed"], "stream": s}
+
+
+def frames_for(cam, seconds: float) -> dict:
+    frames, extra = capture(cam, seconds)
+    full = [f for f in frames if f.complete]
+    return {"frames": len(frames), "complete": len(full), "usb_errors": cam.stream.errors,
+            "mean": round(float(np.frombuffer(full[-1].data, np.uint8).mean()), 2) if full else None}
+
+
+def step_phone(a):
+    """Replays the PoleFaster session that preceded the second outage, one phase per run.
+    Debug build only, so each phase can read the frame-path counters (0xE0, read only).
+
+    start:  connect as the app does, then the auto-exposure steps 1 → 1.6 → 2.6 → 4 s,
+            then leave as the app did: cancel the reads and close, sensor still streaming.
+    check:  read only: D2 and 0xE0, to see whether the firmware still answers.
+    reopen: the app's reconnect: the whole connect sequence again at 4 s."""
+    cam = P.Camera()
+    assert cam.id == P.OPENPOLE, "run on OpenPole (debug build)"
+    res = {"phase": a.phase}
+    t0 = time.monotonic()
+    try:
+        res["dbg_before"] = read_dbg(cam)
+        if a.phase == "start":
+            c = app_connect(cam, 1_000_000, 50)
+            c.pop("stream")
+            res["connect"] = c
+            res["at_1000ms"] = frames_for(cam, 3.0)
+            for ms in (1600, 2560, 4000):
+                cam.exposure(ms * 1000)
+                app_gain(cam, 50)
+                res[f"at_{ms}ms"] = frames_for(cam, 2.2 * ms / 1000 + 0.5)
+            res["dbg_streaming"] = read_dbg(cam)
+        elif a.phase == "reopen":
+            c = app_connect(cam, a.exp, 50)
+            c.pop("stream")
+            res["connect"] = c
+            for i in range(a.checks):
+                res[f"after_{(i + 1) * a.every:.0f}s"] = {**frames_for(cam, a.every), "dbg": read_dbg(cam)}
+        else:
+            res["d2"] = {k: v for k, v in cam.d2().items() if k != "raw"}
+    except Exception as e:  # noqa: BLE001
+        res["error"] = f"{type(e).__name__}: {e}"
+    finally:
+        res["seconds"] = round(time.monotonic() - t0, 1)
+        try:
+            cam.close()   # leaving: cancel reads, release, close; nothing sent
+        except Exception as e:  # noqa: BLE001
+            res["close_error"] = str(e)
+    res["ids_after"] = [f"{v:04x}:{p:04x}" for v, p in P.list_ids()]
+    emit("phone", res)
+
+
 def main():
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="step", required=True)
@@ -411,6 +480,9 @@ def main():
     p.add_argument("--analog", type=int, default=2); p.add_argument("--gain", type=int, default=0x40)
     p.add_argument("--seconds", type=float, default=20); p.add_argument("--max-frames", type=int, default=50); p.set_defaults(fn=step_record)
     p = sp.add_parser("stock"); p.add_argument("--timeout", type=float, default=600); p.set_defaults(fn=step_stock)
+    p = sp.add_parser("phone"); p.add_argument("phase", choices=["start", "check", "reopen"])
+    p.add_argument("--exp", type=int, default=4_000_000); p.add_argument("--checks", type=int, default=4)
+    p.add_argument("--every", type=float, default=5.0); p.set_defaults(fn=step_phone)
     a = ap.parse_args()
     a.fn(a)
 
