@@ -226,9 +226,8 @@ def test_suspend_puts_the_sensor_in_standby_first(live, state):
     p.55) and its clock may stop only in standby (p.27); a pulled cable reaches the FX2 as a
     suspend. So: RESET_BAR (PA1) low for at least 1 ms (p.54, step 5) with CLKOUT running,
     then 150,000 EXTCLKs after it rises (t5, into soft standby) before the oscillator stops,
-    all within 7 ms of the interrupt. QHY's firmware and ours before this failed short
-    unplugs on the real camera; stock, whose sensor is never started, did not
-    (hw/INCIDENT-2026-12-08.md)."""
+    all within 7 ms of the interrupt. QHY's firmware does not. This did not stop short
+    unplugs failing on the real camera (hw/INCIDENT-2026-12-08.md)."""
     b = live.bench
     reach(live, state)
     m = live.mark()

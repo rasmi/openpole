@@ -561,9 +561,8 @@ static void stop_all(void) __reentrant {
  * supplies go (datasheet Rev B, p.55, power-down sequence), and its clock may be stopped only
  * in standby (p.27). A pulled cable reaches the FX2 as a suspend, so this is also the last
  * thing that runs before the camera loses power. Neither QHY's firmware nor ours did it: both
- * stopped the clock with the sensor streaming, or with it frozen mid-exposure, and both failed
- * short unplugs on the real camera, which the stock camera, whose sensor is never started,
- * came back from (hw/INCIDENT-2026-12-08.md).
+ * stopped the clock with the sensor streaming, or with it frozen mid-exposure. This alone did
+ * not stop short unplugs failing on the real camera (hw/INCIDENT-2026-12-08.md).
  *
  * A hard reset returns every register to its default, and 150,000 EXTCLKs after RESET_BAR
  * rises the sensor is in soft standby (p.54, steps 5 and 6). At 48 MHz that is 1 ms plus
