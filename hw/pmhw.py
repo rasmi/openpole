@@ -332,14 +332,10 @@ class Camera:
         return self.d1(0xA6, sub)
 
     def return_to_stock(self):
-        """OpenPole only: the loader's reset request hands USB back to the stock loader."""
-        try:
-            self.h.controlWrite(0x40, 0xA0, CPUCS, 0, b"\x01", timeout=1000)
-            return "acked"
-        except usb1.USBErrorPipe:
-            return "stalled"
-        except usb1.USBError as e:
-            return f"error: {e}"
+        """Disabled. The FX2 core handles 0xA0 itself whatever RENUM is (TRM 3.8), so
+        writing 1 to CPUCS halts the running firmware instead of handing USB back.
+        See hw/INCIDENT-2026-12-08.md."""
+        raise RuntimeError("return to stock through 0xA0 halts the CPU on real hardware; unplug instead")
 
 
 # --- recording ---------------------------------------------------------------------
