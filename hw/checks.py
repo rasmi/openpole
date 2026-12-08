@@ -115,7 +115,7 @@ def step_info(a):
            "manufacturer": s(raw_dev[14]), "product": s(raw_dev[15]),
            "device_desc": raw_dev.hex(), "config_desc": raw_cfg.hex(),
            "other_speed_desc": raw_other, "qualifier_desc": raw_qual}
-    for name, fn in [("d2", cam.d2), ("d3", cam.d3)]:
+    for name, fn in [] if a.skip_d else [("d2", cam.d2), ("d3", cam.d3)]:
         try:
             res[name] = fn()
         except Exception as e:  # noqa: BLE001
@@ -198,6 +198,10 @@ def step_b3(a):
     first = next((c.t for c in ch if len(c.data) % 512 == 5), None)
     cam.stop_stream()
     cam.close()
+    full = [f for f in frames if f.complete]
+    if a.save and full:
+        np.save(OUT / f"b3_{time.strftime('%Y%m%d-%H%M%S')}.npy",
+                np.frombuffer(full[-1].data, np.uint8).reshape(960, 1280))
     emit("b3", {"bytes_before_b3": sum(len(c.data) for c in pre),
                 "first_marker_after_b3_ms": None if first is None else round((first - t0) * 1000, 1),
                 **extra, **frame_stats(frames)})
@@ -354,10 +358,10 @@ def main():
     sp = ap.add_subparsers(dest="step", required=True)
     sp.add_parser("ids").set_defaults(fn=step_ids)
     p = sp.add_parser("load"); p.add_argument("hex"); p.add_argument("--wait", type=float, default=90); p.set_defaults(fn=step_load)
-    sp.add_parser("info").set_defaults(fn=step_info)
+    p = sp.add_parser("info"); p.add_argument("--skip-d", action="store_true", help="no D2/D3 (QHY's 2015 build has none)"); p.set_defaults(fn=step_info)
     p = sp.add_parser("init"); p.add_argument("--mode", type=int, default=0); p.set_defaults(fn=step_init)
     p = sp.add_parser("stream"); p.add_argument("--seconds", type=float, default=5); p.add_argument("--save", action="store_true"); p.set_defaults(fn=step_stream)
-    p = sp.add_parser("b3"); p.add_argument("--seconds", type=float, default=1.5); p.set_defaults(fn=step_b3)
+    p = sp.add_parser("b3"); p.add_argument("--seconds", type=float, default=1.5); p.add_argument("--save", action="store_true"); p.set_defaults(fn=step_b3)
     p = sp.add_parser("exposure"); p.add_argument("--us", type=int, nargs="+", default=[1000, 10000, 100000, 1000000, 5000000])
     p.add_argument("--frames", type=int, default=4); p.add_argument("--analog", type=int, default=2); p.add_argument("--gain", type=int)
     p.set_defaults(fn=step_exposure)
