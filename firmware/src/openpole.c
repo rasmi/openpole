@@ -258,6 +258,51 @@ void isr_EP1IN(void) __interrupt {
   EPIRQ = _EPI_EP1IN;
 }
 
+/* USB suspend (TRM 6.2): 3 ms without bus activity, which is also what the FX2 sees within
+ * milliseconds of the cable being pulled, while its supply is still decaying. QHY's firmware
+ * (the Cypress framework's EZUSB_Susp) answers it by stopping the oscillator, which stops
+ * the CPU, CLKOUT and so the sensor; the stock loader does the same by itself (TRM 6.2,
+ * CPU in reset). Ours did not suspend at all: on the real camera, short unplugs after
+ * streaming then failed to enumerate, while QHY's firmware came back from the same one
+ * (hw/INCIDENT-2026-12-08.md). A bus-powered device must also be down to suspend current
+ * within 10 ms of the bus going idle (USB 2.0, 7.2.3). */
+static volatile __bit suspend_pending;
+
+void isr_SUSPEND(void) __interrupt {
+  suspend_pending = 1;
+  CLEAR_USB_IRQ();
+  USBIRQ = _SUSP;
+}
+
+/* EICON bits, TRM Table 4-5. (libfx2's fx2regs.h puts _ERESI and _RESI one bit too high.) */
+#define EICON_ERESI 0x20
+#define EICON_RESI  0x10
+
+/* The wakeup interrupt ends the idle state that PCON.0 started (TRM 6.3.1). */
+void isr_RESUME(void) __interrupt(_INT_RESUME) {
+  EICON &= ~EICON_RESI;
+}
+
+/* Clear the wakeup flags, then stop the oscillator until the bus resumes. As in the Cypress
+ * framework, a wakeup from an enabled WAKEUP or WU2 pin goes back to sleep unless the host
+ * has enabled remote wakeup (ours does not offer it). */
+static void usb_suspend(void) __reentrant {
+  do {
+    WAKEUPCS |= _WU | _WU2;
+    SUSPEND = 0;
+    PCON |= _IDLE;
+    __asm
+      nop
+      nop
+      nop
+      nop
+      nop
+    __endasm;
+  } while(!usb_remote_wakeup &&
+          ((WAKEUPCS & (_WU | _WUEN)) == (_WU | _WUEN) ||
+           (WAKEUPCS & (_WU2 | _WU2EN)) == (_WU2 | _WU2EN)));
+}
+
 /* ------------------------------------------------------------------------ */
 /* Clock, I2C and sensor                                                    */
 /* ------------------------------------------------------------------------ */
@@ -978,8 +1023,15 @@ int main(void) {
   EP1INBC = 0;
 
   usb_init(/*disconnect=*/true);
+  USBIRQ = _SUSP;
+  USBIE |= _SUSP;
+  EICON |= EICON_ERESI;
 
   for(;;) {
+    if(suspend_pending) {
+      suspend_pending = 0;
+      usb_suspend();
+    }
     if(setup_pending) {
       setup_pending = false;
       handle_vendor();

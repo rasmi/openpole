@@ -166,6 +166,42 @@ def test_unknown_vendor_requests_stall(device, req):
     assert device.vout(req, 0, 0, b"").status == "stall"
 
 
+def test_suspend_stops_the_oscillator(device):
+    """Right after boot, too: suspend stops the oscillator; resume brings the device back."""
+    b = device.bench
+    b.suspend()
+    assert b.oscillator_stopped, "no suspend within 5 ms of the suspend interrupt"
+    b.resume()
+    assert not b.oscillator_stopped
+    assert device.control(0x80, 8, 0, 0, 1).ok
+
+
+@pytest.mark.requires("d1")
+def test_suspend_stops_the_oscillator_and_the_sensor(live):
+    """USB suspend while streaming (TRM 6.2). The FX2 flags suspend after 3 ms of an idle
+    bus, which is also what it sees when the cable is pulled. The firmware must then stop the
+    oscillator (SUSPEND, then PCON.0), which stops CLKOUT and with it the sensor: a
+    bus-powered device has to be down to suspend current within 10 ms of the bus going idle
+    (USB 2.0, 7.2.3). QHY's firmware does it 15 us after the interrupt. When the bus
+    resumes, streaming carries on. On the real camera, short unplugs failed while ours did
+    not suspend, and QHY's firmware came back from the same unplug
+    (hw/INCIDENT-2026-12-08.md)."""
+    b = live.bench
+    live.run_ms(300)
+    b.suspend()                                    # SUSP, then 5 ms
+    assert b.oscillator_stopped, "no suspend within 5 ms of the suspend interrupt"
+    m = live.mark()
+    live.run_ms(1000)
+    assert len(b.sensor_frames) == m["frames"], "the sensor kept running: CLKOUT did not stop"
+    assert not live.markers_since(m)
+    b.resume()
+    assert not b.oscillator_stopped
+    m = live.mark()
+    live.run_ms(600)
+    assert [f for f in live.frames(m) if f.complete], "no frames after resume"
+    assert live.control(0x80, 8, 0, 0, 1).ok
+
+
 def test_bus_reset_and_suspend(device):
     """The camera survives suspend/resume and a bus reset, and enumerates again."""
     b = device.bench

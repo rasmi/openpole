@@ -569,6 +569,11 @@ class Bench:
             self.L.fx2_irq(self.m, 0xE65D, 0x20)   # HSGRANT
             self.run_us(1000)
 
+    @property
+    def oscillator_stopped(self) -> bool:
+        """The FX2's oscillator is stopped (USB suspend, TRM 6.2): no CPU, timers or CLKOUT."""
+        return bool(self.L.fx2_get(self.m, 14))
+
     def suspend(self):
         self.L.fx2_setv(self.m, 10, 1)
         self.L.fx2_irq(self.m, 0xE65D, 0x08)       # SUSP

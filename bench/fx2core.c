@@ -428,7 +428,19 @@ static void sfr_write(fx2_t *m, uint8_t a, uint8_t v) {
     case S_SBUF1: { SFR(a) = v; SFR(S_SCON1) |= 0x02; fx2_event *e = ev_push(m, EV_UART); if (e) { e->a = 1; e->b = v; } return; }
     case S_INT2CLR: SFR(S_EXIF) &= ~0x10; return;
     case S_INT4CLR: SFR(S_EXIF) &= ~0x40; return;
-    case S_PCON: SFR(a) = v & ~1; if (v & 1) m->idle = 1; return;
+    case S_PCON:
+        SFR(a) = v & ~1;
+        if (v & 1) {
+            m->idle = 1;
+            /* TRM 6.1: the oscillator stops if the bus is suspended or SUSPEND was written,
+             * and no enabled WAKEUP pin is active. The WAKEUP pin is not modelled (inactive);
+             * WU2 is PA3, active high when WU2POL is set. */
+            uint8_t wk = m->x[0xE682];
+            int pa3 = (SFR(S_OEA) & 8) ? (SFR(S_IOA) >> 3) & 1 : 1;
+            int wu2 = (wk & 0x02) && pa3 == ((wk >> 5) & 1);
+            if ((m->suspended || m->susp_reg) && !wu2) m->osc_off = 1;
+        }
+        return;
     case S_IE: case S_IP: case S_EIE: case S_EIP: SFR(a) = v; m->block_irq = 1; return;
     case S_XAUTODAT1: xwrite(m, aptr(m, 1), v); aptr_inc(m, 1); return;
     case S_XAUTODAT2: xwrite(m, aptr(m, 2), v); aptr_inc(m, 2); return;
@@ -530,6 +542,20 @@ static void xwrite(fx2_t *m, uint16_t a, uint8_t v) {
     case X_SUDPTRL: m->x[a] = v & 0xFE; attn(m, A_SUDPTR, a); return;   /* bit 0 reads 0: word-aligned only (TRM 15) */
     case X_USBCS: m->x[a] = (m->x[a] & 0x80) | (v & 0x0F); attn(m, A_USBCS, a); return;
     case X_USBFRAMEH: case X_USBFRAMEL: case X_MICROFRAME: case X_INT2IVEC: case X_INT4IVEC: case X_REVID: return;
+    case 0xE682: {
+        /* WAKEUPCS: WU2 and WU (bits 7-6) are cleared by writing 1; bit 3 reads 0 */
+        m->x[a] = (m->x[a] & 0xC0 & ~v) | (v & 0x37);
+        fx2_event *e = ev_push(m, EV_XREG);
+        if (e) { e->a = a; e->b = v; }
+        return;
+    }
+    case 0xE681: {
+        /* SUSPEND: any write lets PCON.0 stop the oscillator (TRM 6.2.1) */
+        m->susp_reg = 1;
+        fx2_event *e = ev_push(m, EV_XREG);
+        if (e) { e->a = a; e->b = v; }
+        return;
+    }
     default: {
         m->x[a] = v;
         fx2_event *e = ev_push(m, EV_XREG);
@@ -716,6 +742,7 @@ static void periph(fx2_t *m, int n) {
 
 /* ---- one instruction ---- */
 static void step(fx2_t *m) {
+    if (m->osc_off) { m->wall += 4 * (48 / cpu_mhz(m)); return; }   /* only time passes */
     if (m->cpu_reset) { periph(m, 1); return; }
     if (m->idle) { periph(m, 1); if (!m->block_irq) check_irq(m); m->block_irq = 0; return; }
     uint16_t pc = m->pc;
@@ -897,6 +924,8 @@ void fx2_reset(fx2_t *m) {
     m->x[X_USBCS] = 0x00;
     m->x[X_EP0CS] = 0x80;
     m->pc = 0; m->isr_level = 0; m->block_irq = 0; m->idle = 0;
+    m->susp_reg = 0; m->osc_off = 0;
+    m->x[0xE682] = 0x05;           /* WAKEUPCS: DPEN, WUEN (TRM 6.3.1) */
     m->attn = 0; m->attn_reason = 0; m->halted = 0; m->bad_opcode = 0; m->cpu_reset = 0;
     for (int i = 0; i < 5; i++) { m->pins_in[i] = 0xFF; m->last_port_out[i] = 0; m->last_oe[i] = 0; }
     m->pins_in[0] &= ~1;           /* PA0 = FRAME_VALID, low while idle */
@@ -945,6 +974,7 @@ int fx2_get(fx2_t *m, int what) {
     case 11: return cpu_mhz(m);
     case 12: return m->attn_addr;
     case 13: return m->cpu_reset;
+    case 14: return m->osc_off;
     }
     return -1;
 }
@@ -955,7 +985,12 @@ void fx2_setv(fx2_t *m, int what, int v) {
     case 2: m->ep1out_armed = v; break;
     case 3: m->connected = v; if (v) m->next_sof = m->wall; break;
     case 4: m->high_speed = v; break;
-    case 10: m->suspended = v; break;
+    case 10:
+        m->suspended = v;
+        /* with the CPU in reset the FX2 stops its oscillator by itself (TRM 6.2) */
+        if (v && m->cpu_reset) m->osc_off = 1;
+        if (!v && m->cpu_reset) m->osc_off = 0;
+        break;
     case 13: m->halted = v; break;
     case 14:
         /* Host write of CPUCS.0 (TRM 7.4): entering reset freezes the CPU; I/O ports,
@@ -965,7 +1000,8 @@ void fx2_setv(fx2_t *m, int what, int v) {
     }
 }
 void fx2_irq(fx2_t *m, int reg, int bits) { fx2_set_irq(m, reg, bits); }
-void fx2_resume_irq(fx2_t *m) { SFR(S_EICON) |= 0x10; m->idle = 0; }
+/* Bus activity resumes: the oscillator restarts and the wakeup interrupt is requested (TRM 6.3.1). */
+void fx2_resume_irq(fx2_t *m) { m->osc_off = 0; m->susp_reg = 0; SFR(S_EICON) |= 0x10; m->idle = 0; }
 
 void fx2_sensor(fx2_t *m, uint32_t fll, uint32_t llp, uint32_t cit, uint32_t rows, uint32_t cols, int streaming, int reset) {
     m->s_fll = fll; m->s_llp = llp; m->s_cit = cit; m->s_rows = rows; m->s_cols = cols;

@@ -88,6 +88,8 @@ typedef struct {
     uint64_t next_sof;
     int sof_enabled_gen;      /* generate SOF interrupts */
     int suspended;
+    int susp_reg;             /* SUSPEND (0xE681) written since the last wakeup */
+    int osc_off;              /* oscillator stopped: CPU, timers, CLKOUT and I2C halt (TRM 6.2) */
 
     /* I2C master */
     int i2c_state;            /* 0 idle, 1 start pending, 2 write mode, 3 read mode */
