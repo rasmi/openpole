@@ -16,9 +16,8 @@ ROOT = Path(__file__).resolve().parent.parent
 MARKER = b"\xAA\x11\xCC\xEE"
 FRAME_BYTES = 1280 * 960
 
-# Return to stock (spec): the FX2 loader's own firmware-load request, 0xA0, writing 1
-# (hold the CPU in reset) to CPUCS at 0xE600. Our firmware answers it by handing USB
-# back to the chip's built-in loader.
+# The FX2's Firmware Load request and the CPUCS register it writes. The USB core answers
+# it whatever the firmware is doing (TRM 3.8); firmware never sees it.
 LOADER_REQUEST, CPUCS_ADDR = 0xA0, 0xE600
 
 # pid.codes reserves 1209:0001 for testing; the release ID comes later (spec: USB ID).
@@ -39,8 +38,7 @@ class Profile:
 
 
 PROFILES = {
-    "openpole": Profile("openpole", frozenset({"d1", "desktop", "2015-requests", "ep1", "ep1-2015",
-                                               "return-to-stock"}),
+    "openpole": Profile("openpole", frozenset({"d1", "desktop", "2015-requests", "ep1", "ep1-2015"}),
                         TEST_VID, TEST_PID, "OpenPole", "QHY-PoleMaster"),
     # QHY's firmware from the 2017 Android app (D1/D2/D3; no B4/B5/B6/B8)
     "qhy-android": Profile("qhy-android", frozenset({"d1", "desktop", "ep1"}),
@@ -55,7 +53,6 @@ desktop          the libqhyccd requests both QHY builds share (B3, B7, B9, BB, B
 2015-requests    B4, B5, B6, B8
 ep1              the EP1 endpoints
 ep1-2015         the 2015 EP1 single-shot commands 10, 11, 12, FF
-return-to-stock  our command that hands the chip back to its loader
 """
 
 def be(v: int, n: int) -> list[int]:

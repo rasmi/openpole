@@ -174,43 +174,27 @@ def test_bus_reset_and_suspend(device):
     check_config(d["config"], HS_EPS)
 
 
-def _returns_to_stock(device):
+# --- Firmware Load (0xA0) ------------------------------------------------------------
+# The USB core answers 0xA0 itself, whatever RENUM is ("always handled by the FX2,
+# regardless of the state of the RENUM bit", TRM 3.8); firmware never sees it. Found on
+# real hardware on 2026-12-08 (hw/INCIDENT-2026-12-08.md): an earlier version of this
+# suite expected the firmware to answer it and hand the camera back to the loader.
+
+def test_cpu_reset_halts_the_firmware_without_disconnecting(device):
+    """Writing 1 to CPUCS holds the CPU in reset (TRM 7.4). The camera keeps its address
+    and RENUM and stays on the bus, and nothing answers vendor requests any more: it does
+    not go back to the stock loader."""
     b = device.bench
-    assert b.run_until(lambda: b.disconnect_count == 2 and b.usb_connected, 3000), "no re-enumeration"
-    assert not b.renum, "USB must be handed back to the built-in core (RENUM = 0)"
-    r = b.get_descriptor(1, 0, 18)
-    assert r.ok and struct.unpack("<HH", r.data[8:12]) == (0x1618, 0x0940)
-
-
-@pytest.mark.requires("return-to-stock")
-def test_return_to_stock(device):
-    """The loader's "hold the CPU in reset" request: the camera disconnects and comes back
-    as the chip's loader (1618:0940 from the EEPROM header), ready to take firmware again."""
-    assert device.vout(LOADER_REQUEST, CPUCS_ADDR, 0, b"\x01").ok, "acknowledged before disconnecting"
-    _returns_to_stock(device)
-    assert device.control(0x40, LOADER_REQUEST, CPUCS_ADDR, 0, b"\x01").ok, "the loader takes over"
-
-
-@pytest.mark.requires("return-to-stock")
-def test_return_to_stock_while_streaming(make_device):
-    dev = make_device()
-    dev.power_on()
-    if "d1" in dev.profile.features:
-        dev.connect_like_app()
-    else:
-        dev.desktop_connect()
-    assert dev.vout(LOADER_REQUEST, CPUCS_ADDR, 0, b"\x01").ok
-    _returns_to_stock(dev)
-
-
-@pytest.mark.parametrize("wValue,data", [(CPUCS_ADDR, b"\x00"), (0x0000, b"\x01"), (0x1000, b"\x01\x02")])
-def test_other_loader_writes_stall(device, wValue, data):
-    """Only "hold the CPU in reset" is answered; other firmware-load writes stall, as in QHY's builds."""
-    b = device.bench
-    assert device.vout(LOADER_REQUEST, wValue, 0, data).status == "stall"
+    assert device.vout(LOADER_REQUEST, CPUCS_ADDR, 0, b"\x01").ok
+    assert b.cpu_in_reset
     device.run_ms(50)
-    assert b.disconnect_count == 1
+    assert b.disconnect_count == 1 and b.usb_connected and b.renum
+    assert device.vin(0xC2, 0, 0, 10, timeout_ms=200).status == "timeout"
 
 
-def test_loader_reads_stall(device):
-    assert device.vin(LOADER_REQUEST, CPUCS_ADDR, 0, 1).status == "stall"
+def test_firmware_load_reads_and_writes_ram_while_running(device):
+    """RAM reads and writes go through the core, not the firmware."""
+    assert device.vin(LOADER_REQUEST, 0x0000, 0, 1).data == b"\x02", "the reset vector's LJMP"
+    assert device.vout(LOADER_REQUEST, 0xE1F0, 0, b"\x5a\xa5").ok
+    assert device.vin(LOADER_REQUEST, 0xE1F0, 0, 2).data == b"\x5a\xa5"
+    assert not device.bench.cpu_in_reset

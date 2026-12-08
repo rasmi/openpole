@@ -67,8 +67,6 @@ static volatile __xdata uint32_t ep1_value;
 static volatile __bit ep1_pending;
 static __xdata uint8_t ep1_cmd[5];
 
-static volatile __bit usb_released;    /* handed back to the chip's loader */
-
 static __xdata uint8_t i2c_buf[80];
 
 /* ------------------------------------------------------------------------ */
@@ -696,18 +694,6 @@ static void send(uint8_t n, uint16_t wLength) __reentrant {
   SETUP_EP0_IN_BUF(n);
 }
 
-/* Return to stock: hand USB back to the chip's built-in loader (RENUM = 0). */
-static void release_usb(void) __reentrant {
-  delay_ms(1);
-  EUSB = 0;
-  USBIE = 0;
-  EPIE = 0;
-  usb_released = 1;
-  USBCS = (USBCS & ~_RENUM) | _DISCON;
-  delay_ms(10);
-  USBCS &= ~_DISCON;
-}
-
 static void handle_vendor(void) __reentrant {
   __xdata struct usb_req_setup *req = (__xdata struct usb_req_setup *)SETUPDAT;
   uint8_t rq = req->bRequest;
@@ -767,18 +753,6 @@ static void handle_vendor(void) __reentrant {
       EP0BUF[i] = 0;
     cmd_d1(EP0BUF);
     break;
-  case 0xA0:
-    /* the loader's "hold the CPU in reset" write (1 to CPUCS) */
-    if(wValue == 0xE600 && wLength == 1) {
-      recv(wLength);
-      if(EP0BUF[0] == 0x01) {
-        ACK_EP0();
-        release_usb();
-        return;
-      }
-    }
-    STALL_EP0();
-    return;
   case 0xB3:
     recv(wLength);
     FIFO_STOP_RESET();
@@ -942,7 +916,7 @@ int main(void) {
   usb_init(/*disconnect=*/true);
 
   for(;;) {
-    if(setup_pending && !usb_released) {
+    if(setup_pending) {
       setup_pending = false;
       handle_vendor();
     }

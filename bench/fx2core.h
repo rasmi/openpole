@@ -76,6 +76,7 @@ typedef struct {
     uint32_t attn_reason;
     uint32_t attn_addr;
     int halted;
+    int cpu_reset;            /* CPUCS.0 set by the host: CPU held in reset, peripherals run */
     int bad_opcode;
 
     /* USB device-side state that the CPU sees */

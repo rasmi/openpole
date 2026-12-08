@@ -335,18 +335,17 @@ def step_record(a):
 
 
 def step_stock(a):
-    cam = P.Camera()
-    vp = cam.id
-    r = cam.return_to_stock()
-    try:
-        cam.h.close()
-    except Exception:  # noqa: BLE001
-        pass
-    gone = P.wait_gone(vp, 5)
-    back = P.wait_for([P.STOCK], 8)
-    emit("stock", {"from": f"{vp[0]:04x}:{vp[1]:04x}", "request": r,
-                   "left_bus_after_s": None if gone is None else round(gone, 3),
-                   "stock_back": bool(back), "stock_after_s": None if not back else round(back[1], 3)})
+    """Back to stock by power: the user unplugs, waits, and replugs. Sends nothing.
+    (0xA0 to running firmware halts the CPU; see INCIDENT-2026-12-08.md.)"""
+    known = [P.STOCK, P.CYPRESS, P.QHY, P.OPENPOLE]
+    present = [vp for vp in P.list_ids() if vp in known]
+    print("Unplug the camera now, wait at least 2 minutes, then plug it back in.", flush=True)
+    t0 = time.monotonic()
+    gone = P.wait_gone(present[0], 300) if present else 0.0
+    back = P.wait_for([P.STOCK], a.timeout)
+    emit("stock", {"before": [f"{v:04x}:{p:04x}" for v, p in present],
+                   "unplugged_after_s": None if gone is None else round(gone, 1),
+                   "stock_back": bool(back), "waited_s": round(time.monotonic() - t0, 1)})
 
 
 def main():
@@ -369,7 +368,7 @@ def main():
     p = sp.add_parser("record"); p.add_argument("name"); p.add_argument("--exp", type=int, default=1_000_000)
     p.add_argument("--analog", type=int, default=2); p.add_argument("--gain", type=int, default=0x40)
     p.add_argument("--seconds", type=float, default=20); p.add_argument("--max-frames", type=int, default=50); p.set_defaults(fn=step_record)
-    sp.add_parser("stock").set_defaults(fn=step_stock)
+    p = sp.add_parser("stock"); p.add_argument("--timeout", type=float, default=600); p.set_defaults(fn=step_stock)
     a = ap.parse_args()
     a.fn(a)
 

@@ -716,6 +716,7 @@ static void periph(fx2_t *m, int n) {
 
 /* ---- one instruction ---- */
 static void step(fx2_t *m) {
+    if (m->cpu_reset) { periph(m, 1); return; }
     if (m->idle) { periph(m, 1); if (!m->block_irq) check_irq(m); m->block_irq = 0; return; }
     uint16_t pc = m->pc;
     m->cov[pc >> 3] |= 1 << (pc & 7);
@@ -896,7 +897,7 @@ void fx2_reset(fx2_t *m) {
     m->x[X_USBCS] = 0x00;
     m->x[X_EP0CS] = 0x80;
     m->pc = 0; m->isr_level = 0; m->block_irq = 0; m->idle = 0;
-    m->attn = 0; m->attn_reason = 0; m->halted = 0; m->bad_opcode = 0;
+    m->attn = 0; m->attn_reason = 0; m->halted = 0; m->bad_opcode = 0; m->cpu_reset = 0;
     for (int i = 0; i < 5; i++) { m->pins_in[i] = 0xFF; m->last_port_out[i] = 0; m->last_oe[i] = 0; }
     m->pins_in[0] &= ~1;           /* PA0 = FRAME_VALID, low while idle */
     m->i2c_state = 0; m->i2c_done_pending = 0; m->i2c_busy_until = 0;
@@ -943,6 +944,7 @@ int fx2_get(fx2_t *m, int what) {
     case 10: return m->suspended;
     case 11: return cpu_mhz(m);
     case 12: return m->attn_addr;
+    case 13: return m->cpu_reset;
     }
     return -1;
 }
@@ -955,6 +957,11 @@ void fx2_setv(fx2_t *m, int what, int v) {
     case 4: m->high_speed = v; break;
     case 10: m->suspended = v; break;
     case 13: m->halted = v; break;
+    case 14:
+        /* Host write of CPUCS.0 (TRM 7.4): entering reset freezes the CPU; I/O ports,
+         * endpoints, RENUM and the address are kept. Leaving reset starts at 0. */
+        if (m->cpu_reset && !v) { m->pc = 0; SFR(S_SP) = 0x07; SFR(S_IE) = 0; m->isr_level = 0; m->idle = 0; }
+        m->cpu_reset = v; break;
     }
 }
 void fx2_irq(fx2_t *m, int reg, int bits) { fx2_set_irq(m, reg, bits); }

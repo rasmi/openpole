@@ -595,6 +595,10 @@ class Bench:
             self.address = wValue & 0x7F
             self.x[0xE687] = self.address
             return Control("ok", t_us=t0)
+        if bRequest == 0xA0 and bmRequestType in (0x40, 0xC0):
+            # "Firmware Load" is answered by the USB core itself, whatever RENUM is
+            # (TRM 3.8: "always handled by the FX2, regardless of the state of the RENUM bit").
+            return self._firmware_load(bmRequestType & 0x80 != 0, wValue, wLength, payload, t0)
         if not self.renum:
             return self._loader_control(bmRequestType, bRequest, wValue, wIndex, wLength, payload, t0)
         # A real host never sends a SETUP right after the previous status stage;
@@ -619,6 +623,28 @@ class Bench:
             return Control("timeout", bytes(ctl.data), t1, t1 - t0)
         return Control(ctl.result, bytes(ctl.data), t1, t1 - t0, ctl.note)
 
+    @property
+    def cpu_in_reset(self) -> bool:
+        return bool(self.L.fx2_get(self.m, 13))
+
+    def _firmware_load(self, read: bool, addr: int, wLength: int, payload: bytes, t0) -> Control:
+        """0xA0 as the core handles it: internal RAM (0x0000-0x3FFF, 0xE000-0xE1FF) and,
+        for writes, CPUCS.0 only (TRM 3.8: CPUCS is the only register it can write;
+        TRM 7.4: a CPU reset keeps the I/O ports, endpoints, address and RENUM)."""
+        def ok_addr(a):
+            return a < 0x4000 or 0xE000 <= a < 0xE200
+        if read:
+            data = bytes(self.x[(addr + i) & 0xFFFF] if ok_addr(addr + i) else 0
+                         for i in range(wLength))
+            return Control("ok", data, t0, note="firmware load (core)")
+        for i, b in enumerate(payload):
+            a = addr + i
+            if a == 0xE600:
+                self.L.fx2_setv(self.m, 14, b & 1)
+            elif ok_addr(a):
+                self.x[a] = b
+        return Control("ok", b"", t0, note="firmware load (core)")
+
     def _loader_control(self, bmRT, bReq, wValue, wIndex, wLength, payload, t0) -> Control:
         """Requests answered by the FX2's built-in USB core while RENUM=0."""
         if bmRT == 0x80 and bReq == 6 and (wValue >> 8) == 1:
@@ -631,8 +657,6 @@ class Bench:
             return Control("ok", d[:wLength], t0)
         if bmRT == 0x00 and bReq == 9:
             return Control("ok", b"", t0)
-        if bmRT == 0x40 and bReq == 0xA0:
-            return Control("ok", b"", t0, note="loader write")
         return Control("stall", b"", t0)
 
     # standard requests
