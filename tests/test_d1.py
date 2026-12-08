@@ -32,6 +32,34 @@ def test_d2_after_connect(live):
     assert not unused, f"unused status bytes are not zero: {unused}"
 
 
+SENSOR_READY = "D2 byte 34 (sensor set up by A0) is our addition; QHY's D2 has 0 there"
+
+
+@pytest.mark.deviates(["qhy-android"], SENSOR_READY)
+@pytest.mark.parametrize("mode", [0, 1, 2])
+def test_d2_sensor_ready_after_a0(device, mode):
+    """Byte 34 is 0 from boot and 1 once a D1 A0 has set the sensor up, in any mode."""
+    assert device.d2().sensor_ready == 0
+    device.init(mode, 1, 1)
+    assert device.d2().sensor_ready == 1
+
+
+@pytest.mark.deviates(["qhy-android"], SENSOR_READY)
+def test_d2_sensor_ready_through_a_reconnect_without_a0(live):
+    """What the app reads when it comes back: A3, A4 and A6 00 leave byte 34 at 1."""
+    live.set_exposure(4_000_000)
+    live.set_gain(2, 50, 50, 50)
+    live.a6(0x00)
+    live.run_ms(500)
+    assert live.d2().sensor_ready == 1
+
+
+def test_d2_sensor_ready_cleared_by_a6_66(live):
+    """A6 66 pulses the sensor's reset without setting it up again."""
+    live.a6(0x66)
+    assert live.d2().sensor_ready == 0
+
+
 def test_d2_full_speed(make_device):
     dev = make_device(speed="full")
     dev.power_on()

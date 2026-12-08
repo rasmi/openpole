@@ -104,6 +104,46 @@ def test_a0_again_while_streaming_waits_for_sensor_init(live):
     assert_waits_for_sensor_init(live, m)
 
 
+def i2c_end_us(tr):
+    """When a transaction ends: the address byte and the data, 9 clocks each."""
+    return tr.t_us + (1 + len(tr.data)) * 9 * 1000 / tr.khz
+
+
+def assert_waits_after_writes(device, m):
+    """Each "wait" step that follows a sensor write: nothing goes to the sensor for that
+    many ms after the write ends. These are QHY's EZUSB_Delay(10) calls in its A0."""
+    i2c = device.i2c_since(m)
+    writes = [i for i, tr in enumerate(i2c) if not tr.read and len(tr.data) == 4]
+    n = 0
+    prev_kind = None
+    checked = 0
+    for s in SEQ:
+        if s["kind"] == "write":
+            n += 1
+        elif s["kind"] == "wait" and prev_kind == "write":
+            i = writes[n - 1]
+            gap = i2c[i + 1].t_us - i2c_end_us(i2c[i])
+            reg = i2c[i].data[0] << 8 | i2c[i].data[1]
+            assert gap >= int(s["value"]) * 1000, (
+                f"step {s['step']}: {gap / 1000:.2f} ms after the write to {reg:04X}, "
+                f"expected at least {s['value']} ms")
+            checked += 1
+        prev_kind = s["kind"]
+    assert checked == 3
+
+
+def test_a0_waits_after_soft_reset_and_analog_setup(device):
+    assert_waits_after_writes(device, a0(device, 0))
+
+
+def test_a0_again_while_streaming_waits_after_soft_reset_and_analog_setup(live):
+    """PoleFaster's reconnect: A0 again on a camera that is streaming."""
+    live.run_ms(500)
+    m = live.mark()
+    live.init(0, 1, 1, settle_ms=400)
+    assert_waits_after_writes(live, m)
+
+
 @pytest.mark.deviates(["qhy-android"], QHY_GAIN)
 def test_a0_mode0_sensor_sequence(device):
     m = a0(device, 0)

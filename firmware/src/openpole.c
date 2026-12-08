@@ -32,6 +32,10 @@ static __xdata uint16_t cit;           /* last 0x3012 value written by D1 */
 static __xdata uint32_t effective_us;
 static __xdata uint16_t width, height;
 static __xdata uint8_t eeprom[24];     /* EEPROM 0x10-0x27, read at boot */
+/* D2 byte 34: 1 once a D1 A0 has set the sensor up, 0 from boot and after any sensor hard
+ * reset without a set-up. A host that reconnects can skip A0 when it reads 1 (our
+ * addition: QHY's D2 has 0 here). */
+static __xdata uint8_t sensor_ready;
 
 /* Long mode (clock freeze at every marked frame): shared with the interrupts. */
 static volatile __bit long_mode;
@@ -311,6 +315,7 @@ static void sensor_modify(uint16_t reg, uint16_t mask, uint16_t bits) __reentran
 
 /* Short PA1 low pulse: sensor hard reset without re-init. */
 static void reset_pulse(void) __reentrant {
+  sensor_ready = 0;
   PA1 = 0;
   delay_us(5);
   PA1 = 1;
@@ -506,6 +511,7 @@ static void cmd_a0(uint8_t new_mode) __reentrant {
   }
   end_freeze();
   mode = new_mode;
+  sensor_ready = 0;
 
   IOA = 0x08;                 /* PA1 low: sensor reset */
   delay_ms(5);
@@ -517,8 +523,16 @@ static void cmd_a0(uint8_t new_mode) __reentrant {
    * the real camera: see hw/INCIDENT-2026-12-08.md.) */
   delay_ms(13);
 
-  for(i = 0; i < INIT_SETUP_LEN; i++)
+  /* QHY's firmware waits 10 ms at three points of this table (EZUSB_Delay(10)): after the
+   * soft reset, before 0x30BA and before 0x30B0 (data/init_sequence.csv, steps 8, 306, 308).
+   * Ours had none of them. On the real camera, a second A0 while streaming then left the
+   * sensor without a frame signal, while QHY's firmware streamed on through the same
+   * reconnect (hw/INCIDENT-2026-12-08.md). */
+  for(i = 0; i < INIT_SETUP_LEN; i++) {
     sensor_write(init_setup[i][0], init_setup[i][1]);
+    if(i == INIT_WAIT_SOFT_RESET || i == INIT_WAIT_ANALOG || i == INIT_WAIT_30BA)
+      delay_ms(10);
+  }
   set_clock(12, false);
   for(i = 0; i < INIT_WINDOW_LEN; i++)
     sensor_write(init_window[i][0], init_window[i][1]);
@@ -550,6 +564,7 @@ static void cmd_a0(uint8_t new_mode) __reentrant {
     FIFO_STOP_RESET();
     PA3 = 0;
   }
+  sensor_ready = 1;
 }
 
 static void cmd_a6(uint8_t sub) __reentrant {
@@ -674,6 +689,7 @@ static void status_block(void) __reentrant {
   EP0BUF[30] = height >> 8; EP0BUF[31] = height & 0xFF;
   EP0BUF[32] = 8;
   EP0BUF[33] = usb_speed_latched;
+  EP0BUF[34] = sensor_ready;
   EP0BUF[46] = eeprom[0];
   EP0BUF[47] = eeprom[1];
   for(i = 0; i < 16; i++)
@@ -943,6 +959,7 @@ int main(void) {
   PX0 = 1;
 
   /* status defaults */
+  sensor_ready = 0;
   clock_mhz = 48;
   line_len = 3150;
   a5_n = 30;

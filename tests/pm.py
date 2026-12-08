@@ -85,11 +85,13 @@ class Status:
     @property
     def usb_speed(self): return self.raw[33]
     @property
+    def sensor_ready(self): return self.raw[34]
+    @property
     def eeprom_model(self): return tuple(self.raw[46:48])
     @property
     def guid(self): return bytes(self.raw[48:64])
 
-    USED = set([0]) | set(range(1, 12)) | {16} | set(range(19, 22)) | set(range(28, 34)) | set(range(46, 64))
+    USED = set([0]) | set(range(1, 12)) | {16} | set(range(19, 22)) | set(range(28, 35)) | set(range(46, 64))
 
 
 @dataclass

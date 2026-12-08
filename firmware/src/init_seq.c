@@ -1,7 +1,9 @@
 /* The D1 A0 sensor writes, in order (data/init_sequence.csv). */
 #include "openpole.h"
 
-/* Steps 3-307: soft reset, the sequencer program and the analog setup. */
+/* Steps 5-312: soft reset, the sequencer program and the analog setup. The 10 ms waits
+ * of steps 8, 306 and 308 come after entries INIT_WAIT_SOFT_RESET, INIT_WAIT_ANALOG and
+ * INIT_WAIT_30BA (openpole.h). */
 __code const uint16_t init_setup[INIT_SETUP_LEN][2] = {
     {0x30D4, 0xE00F}, {0x301A, 0x0001}, {0x301A, 0x10D8}, {0x3088, 0x8000},
     {0x3086, 0x0025}, {0x3086, 0x5050}, {0x3086, 0x2D26}, {0x3086, 0x0828},
@@ -82,7 +84,7 @@ __code const uint16_t init_setup[INIT_SETUP_LEN][2] = {
     {0x3064, 0x1802},
 };
 
-/* Steps 309-317, at 12 MHz: the 1280x960 window, start streaming, line length
+/* Steps 314-322, at 12 MHz: the 1280x960 window, start streaming, line length
  * and exposure. */
 __code const uint16_t init_window[INIT_WINDOW_LEN][2] = {
     {0x3002, 0x0004}, {0x3004, 0x0004}, {0x3006, 0x03C3}, {0x3008, 0x0503},
