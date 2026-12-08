@@ -368,10 +368,32 @@ def step_stock(a):
                    "waited_s": round(time.monotonic() - t0, 1)})
 
 
+DBG_FIELDS = ["EP2CS", "EP2FIFOFLGS", "EP24FIFOFLGS", "EP2468STAT", "EP2FIFOBCH", "EP2FIFOBCL",
+              "EP2BCH", "EP2BCL", "IFCONFIG", "EP2CFG", "EP2FIFOCFG", "REVCTL", "FIFOPINPOLAR",
+              "PORTACFG", "TCON", "IE", "IOA", "CPUCS", "USBCS", "INTSETUP", "EP4CFG", "EP6CFG",
+              "EP8CFG", "OEA", "EP2AUTOINLENH", "EP2AUTOINLENL", "PINFLAGSAB", "PINFLAGSCD"]
+
+
+def read_dbg(cam) -> dict:
+    """OpenPole debug builds only (make debug): request 0xE0, read only."""
+    d = bytes(cam.vin(0xE0, length=32))
+    out = {"int0": int.from_bytes(d[0:2], "big"), "markers": int.from_bytes(d[2:4], "big")}
+    out.update({k: f"{v:02X}" for k, v in zip(DBG_FIELDS, d[4:])})
+    return out
+
+
+def step_dbg(a):
+    cam = P.Camera()
+    assert cam.id == P.OPENPOLE, "0xE0 exists only in OpenPole debug builds"
+    emit("dbg", read_dbg(cam))
+    cam.close()
+
+
 def main():
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="step", required=True)
     sp.add_parser("ids").set_defaults(fn=step_ids)
+    sp.add_parser("dbg").set_defaults(fn=step_dbg)
     p = sp.add_parser("load"); p.add_argument("hex"); p.add_argument("--wait", type=float, default=90); p.set_defaults(fn=step_load)
     p = sp.add_parser("info"); p.add_argument("--skip-d", action="store_true", help="no D2/D3 (QHY's 2015 build has none)"); p.set_defaults(fn=step_info)
     p = sp.add_parser("init"); p.add_argument("--mode", type=int, default=0); p.set_defaults(fn=step_init)

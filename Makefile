@@ -62,10 +62,24 @@ $(LIBFILES) &: $(LIBFX2_FETCH) $(wildcard $(LIBFX2)/*.c $(LIBFX2)/*.asm $(LIBFX2
 	cp -r $(LIBFX2)/. $(BUILD)/libfx2/
 	$(MAKE) -C $(BUILD)/libfx2 CFLAGS=-DSYNCDELAYLEN=4 $(LIBS:%=lib/small/%.lib)
 
+# A debug build adds read-only vendor request 0xE0 (frame-path counters and registers).
+# Not for release: QHY's firmware stalls 0xE0.
+DEBUG_OBJECTS := $(SOURCES:%=$(BUILD)/debug/%.rel)
+
+debug: $(BUILD)/openpole-debug.hex
+
+$(BUILD)/openpole-debug.hex: $(DEBUG_OBJECTS) $(LIBFILES)
+	sdcc $(CFLAGS) -o $(BUILD)/debug/openpole.ihx $(DEBUG_OBJECTS) $(LIBFILES)
+	cp $(BUILD)/debug/openpole.ihx $@
+
+$(BUILD)/debug/%.rel: $(SRC)/%.c $(SRC)/openpole.h $(BUILD)/usbid $(LIBFX2_FETCH)
+	@mkdir -p $(BUILD)/debug
+	sdcc $(CFLAGS) -DOPENPOLE_DEBUG -DUSB_VID=$(USB_VID) -DUSB_PID=$(USB_PID) -c -o $@ $<
+
 test: $(BUILD)/openpole.hex
 	python3 -m pytest tests --firmware $(BUILD)/openpole.hex
 
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test clean FORCE
+.PHONY: all debug test clean FORCE

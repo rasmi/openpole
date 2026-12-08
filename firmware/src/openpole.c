@@ -69,6 +69,14 @@ static __xdata uint8_t ep1_cmd[5];
 
 static __xdata uint8_t i2c_buf[80];
 
+#ifdef OPENPOLE_DEBUG
+/* Debug builds only (make debug): counters read back with vendor request 0xE0. */
+static volatile __xdata uint16_t dbg_int0, dbg_markers;
+#define DBG_INC(x) do { (x)++; } while(0)
+#else
+#define DBG_INC(x) do { } while(0)
+#endif
+
 /* ------------------------------------------------------------------------ */
 /* Helpers usable from interrupts (macros only)                             */
 /* ------------------------------------------------------------------------ */
@@ -85,6 +93,7 @@ static __xdata uint8_t i2c_buf[80];
     EP2FIFOBUF[0] = 0xAA; EP2FIFOBUF[1] = 0x11; EP2FIFOBUF[2] = 0xCC; \
     EP2FIFOBUF[3] = 0xEE; EP2FIFOBUF[4] = 0x00; \
     EP2BCH = 0; SYNCDELAY; EP2BCL = 5; SYNCDELAY; \
+    DBG_INC(dbg_markers); \
   } while(0)
 
 #define FIFO_STOP_RESET() do { \
@@ -114,6 +123,7 @@ static __xdata uint8_t i2c_buf[80];
 
 /* PA0 falling edge: the end of a frame. */
 void isr_IE0(void) __interrupt(_INT_IE0) {
+  DBG_INC(dbg_int0);
   switch(ss_state) {
   case SS_IDLE:
     break;
@@ -705,6 +715,21 @@ static void handle_vendor(void) __reentrant {
   /* requests that answer with data */
   if(in) {
     switch(rq) {
+#ifdef OPENPOLE_DEBUG
+    case 0xE0:
+      /* Debug builds only: what the chip itself says about the frame path. Read only. */
+      EP0BUF[0] = dbg_int0 >> 8;  EP0BUF[1] = dbg_int0;
+      EP0BUF[2] = dbg_markers >> 8;  EP0BUF[3] = dbg_markers;
+      EP0BUF[4] = EP2CS;  EP0BUF[5] = EP2FIFOFLGS;  EP0BUF[6] = EP24FIFOFLGS;  EP0BUF[7] = EP2468STAT;
+      EP0BUF[8] = EP2FIFOBCH;  EP0BUF[9] = EP2FIFOBCL;  EP0BUF[10] = EP2BCH;  EP0BUF[11] = EP2BCL;
+      EP0BUF[12] = IFCONFIG;  EP0BUF[13] = EP2CFG;  EP0BUF[14] = EP2FIFOCFG;  EP0BUF[15] = REVCTL;
+      EP0BUF[16] = FIFOPINPOLAR;  EP0BUF[17] = PORTACFG;  EP0BUF[18] = TCON;  EP0BUF[19] = IE;
+      EP0BUF[20] = IOA;  EP0BUF[21] = CPUCS;  EP0BUF[22] = USBCS;  EP0BUF[23] = INTSETUP;
+      EP0BUF[24] = EP4CFG;  EP0BUF[25] = EP6CFG;  EP0BUF[26] = EP8CFG;  EP0BUF[27] = OEA;
+      EP0BUF[28] = EP2AUTOINLENH;  EP0BUF[29] = EP2AUTOINLENL;  EP0BUF[30] = PINFLAGSAB;  EP0BUF[31] = PINFLAGSCD;
+      send(32, wLength);
+      return;
+#endif
     case 0xD2:
       status_block();
       send(64, wLength);
@@ -870,30 +895,46 @@ int main(void) {
 
   REVCTL = _ENH_PKT | _DYN_OUT; SYNCDELAY;
 
-  /* ports: PA0 = INT0 (frame boundary), PA1 = sensor reset, PA3; PD4-PD7 */
-  PORTACFG = 0x01;
+  /* FIFOs and endpoints, in exactly the order and with the values of QHY's firmware.
+   * On the real camera (2026-12-08) QHY's firmware streamed and ours sent nothing, with
+   * the same register values after A0 on the bench; the boot order and the unused
+   * endpoints' settings were where the two still differed. */
+  FIFORESET = 0x80; SYNCDELAY;
+  FIFORESET = 0x02; SYNCDELAY;
+  FIFORESET = 0x04; SYNCDELAY;
+  FIFORESET = 0x06; SYNCDELAY;
+  FIFORESET = 0x08; SYNCDELAY;
+  FIFORESET = 0x00; SYNCDELAY;
+  EP2CFG = 0xE8; SYNCDELAY;       /* bulk IN, 1024 x 4, fed by the slave FIFO */
+  EP4CFG = 0x00; SYNCDELAY;
+  EP6CFG = 0x00; SYNCDELAY;
+  EP8CFG = 0x00; SYNCDELAY;
+  EP2FIFOCFG = 0x08; SYNCDELAY;
+  EP4FIFOCFG = 0x08; SYNCDELAY;
+  EP6FIFOCFG = 0x08; SYNCDELAY;
+  EP8FIFOCFG = 0x08; SYNCDELAY;
+  FIFOPINPOLAR = 0x04; SYNCDELAY;
+  PORTACFG = 0x01;                /* PA0 = INT0, the frame boundary */
+  PORTECFG = 0x08;
+  EP2AUTOINLENH = 0x02; SYNCDELAY;
+  EP2AUTOINLENL = 0x00; SYNCDELAY;
+  PINFLAGSAB = 0x00; SYNCDELAY;
+  PINFLAGSCD = 0x00; SYNCDELAY;
+  IFCONFIG = 0x43; SYNCDELAY;
+  EP1OUTCFG = 0xA0; SYNCDELAY;    /* EP1 bulk OUT and IN */
+  EP1INCFG = 0xA0; SYNCDELAY;
+
+  /* ports: PA1 = sensor reset, PA3; PD4-PD7. Like QHY's, pulse the sensor reset once. */
   IOA = 0x0A;
   OEA = 0x0A;
   IOD = 0x00;
   OED = 0xF0;
-  PORTECFG = 0x08;
+  PA1 = 0;
+  delay_us(90);
+  PA1 = 1;
   IT0 = 1;
   EX0 = 0;
   PX0 = 1;
-
-  /* endpoints: EP2 bulk IN 1024 x 4 fed by the slave FIFO; EP1 bulk IN/OUT */
-  EP1OUTCFG = 0xA0; SYNCDELAY;
-  EP1INCFG = 0xA0; SYNCDELAY;
-  EP2CFG = 0xE8; SYNCDELAY;
-  EP4CFG &= ~_VALID; SYNCDELAY;
-  EP6CFG &= ~_VALID; SYNCDELAY;
-  EP8CFG &= ~_VALID; SYNCDELAY;
-  FIFORESET = 0x80; SYNCDELAY; FIFORESET = 0x02; SYNCDELAY; FIFORESET = 0x00; SYNCDELAY;
-  EP2AUTOINLENH = 0x02; SYNCDELAY;
-  EP2AUTOINLENL = 0x00; SYNCDELAY;
-  EP2FIFOCFG = 0x08; SYNCDELAY;
-  FIFOPINPOLAR = 0x04; SYNCDELAY;
-  IFCONFIG = 0x43; SYNCDELAY;
 
   /* status defaults */
   clock_mhz = 48;
