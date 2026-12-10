@@ -18,7 +18,7 @@ and every USB-MIDI event that arrives, and this script reads that back with vend
 
     idle            nothing sent for --idle seconds: does anything arrive on its own?
     counter         16384 pitch bends counting 0-16383: is anything lost, repeated or reordered?
-    firmware        OpenPole exactly as `send` sends it, then the old go message
+    firmware        OpenPole exactly as `send` sends it, then the go message
     firmware-paced  the same, with the diagnostic as slow as the starter
     rearm           the starter's two SKIP writes again, with both buffers already armed
     reconnect       disconnect, reconnect and re-arm, as the starter's go does in RAM
@@ -54,7 +54,6 @@ OUT.mkdir(exist_ok=True)
 FIRMWARE = ROOT / "build" / "openpole.hex"
 STARTER = ROOT / "build" / "starter.ihx"
 DIAG = ROOT / "build" / "starter-diag.ihx"
-GO = [0x90, 0x3C, 0x7F]          # any message that is not a channel-1 pitch bend
 
 
 def emit(step: str, result: dict):
@@ -97,11 +96,19 @@ def firmware_bytes(path=FIRMWARE) -> bytes:
     return bytes(d.get(a, 0) for a in range(top))
 
 
+def bare_loader() -> bool:
+    """1618:0940 is on the bus as the FX2's own loader (vendor-class interfaces), not as
+    the starter or the diagnostic (audio class): only then may it get 0xA0."""
+    classes = camera_interface_classes()
+    return bool(classes) and all(c == 255 for c in classes)
+
+
 def step_load() -> dict:
     ids = P.list_ids()
-    if P.STOCK not in ids:
+    if P.STOCK not in ids or not bare_loader():
         emit("load", {"ok": False, "ids": [f"{v:04x}:{p:04x}" for v, p in ids],
-                      "note": "no 1618:0940: unplug the camera for a minute and plug it back in"})
+                      "interface_classes": camera_interface_classes(),
+                      "note": "not a stock camera: unplug it for at least 30 s and plug it back in"})
         raise SystemExit(1)
     before = midi_ports()
     hexfile = OUT / "starter-ram.hex"
@@ -134,25 +141,25 @@ def step_send(port: str | None = None) -> dict:
             emit("send", {"ok": False, "ports": ports, "note": "pass --port: which one is the camera?"})
             raise SystemExit(1)
         port = cands[0]
+    msgs = mkc2.midi_messages(fw)           # one pitch bend a byte, then the checked go
     out = rtmidi.MidiOut()
     out.open_port(ports.index(port))
     t0 = time.monotonic()
-    for i, v in enumerate(fw):
-        out.send_message([0xE0, v & 0x7F, v >> 7])
+    for i, m in enumerate(msgs[:-1]):
+        out.send_message(m)
         if i % 256 == 255:
             time.sleep(0.005)
     t_send = time.monotonic() - t0
     time.sleep(1.0)
     # No 0xA0 read of RAM here: nothing sends 0xA0 to a running program (hw rule, Dec 8).
-    # `diag` shows what arrived instead.
-    verify = {}
-    out.send_message(GO)
-    t_go = time.monotonic()
+    # `diag` shows what arrives.
+    out.send_message(msgs[-1])
     up = P.wait_for([P.OPENPOLE], 10)
     del out
-    res = {"ok": bool(up), "port": port, "bytes": len(fw), "messages": len(fw) + 1,
+    res = {"ok": bool(up), "port": port, "bytes": len(fw), "messages": len(msgs),
+           "go": bytes(msgs[-1]).hex(" "),
            "send_s": round(t_send, 3), "rate_bytes_per_s": round(len(fw) / t_send),
-           **verify, "openpole_up_after_s": up and round(up[1], 2)}
+           "openpole_up_after_s": up and round(up[1], 2)}
     if up:
         time.sleep(0.5)
         cam = P.Camera(ids=(P.OPENPOLE,))
@@ -168,10 +175,12 @@ def step_eeprom() -> dict:
     ids = P.list_ids()
     loaded = None
     if P.OPENPOLE not in ids:
-        if P.STOCK not in ids:
-            emit("eeprom", {"ok": False, "note": "neither OpenPole nor 1618:0940 on the bus"})
+        if P.STOCK not in ids or not bare_loader():
+            emit("eeprom", {"ok": False, "interface_classes": camera_interface_classes(),
+                            "note": "neither OpenPole nor a stock camera on the bus: unplug "
+                                    "it for at least 30 s and plug it back in"})
             raise SystemExit(1)
-        loaded = P.load_firmware(FIRMWARE, loader=P.STOCK)   # works over the starter too
+        loaded = P.load_firmware(FIRMWARE, loader=P.STOCK)
         if not P.wait_for([P.OPENPOLE], 10):
             emit("eeprom", {"ok": False, "load": loaded, "note": "OpenPole did not come up"})
             raise SystemExit(1)
@@ -318,7 +327,7 @@ def step_diag(port: str | None, phases: list[str], idle_s: float) -> dict:
     import rtmidi
     ids = P.list_ids()
     classes = camera_interface_classes()
-    if P.STOCK not in ids or not classes or any(c != 255 for c in classes):
+    if P.STOCK not in ids or not bare_loader():
         emit("diag", {"ok": False, "ids": [f"{v:04x}:{p:04x}" for v, p in ids],
                       "interface_classes": classes,
                       "note": "not a stock camera: unplug it for at least 30 s and plug it back in"})

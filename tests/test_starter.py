@@ -6,7 +6,9 @@ from the EEPROM image mkc2.py builds for a stock camera and check that it
 * fits the 256-byte EEPROM and leaves EEPROM 0x10-0x27 (model, GUID) as they were,
 * enumerates as a class-compliant USB MIDI device that keeps QHY's ID,
 * discards what the EP2 buffers hold at power-on instead of taking it for firmware,
-* takes the firmware under test as MIDI pitch-bend messages, then starts it,
+* takes the firmware under test as MIDI pitch-bend messages, then starts it on a go
+  message that carries a check of what arrived, and not on anything else: macOS sends an
+  empty SysEx to every new MIDI device, and other apps may send clock or other messages,
 * still lets a host load firmware with the FX2's own 0xA0 request, as the Android app does.
 
 The starter is assembled from starter/starter.asm (sdas8051 and sdld, which come with SDCC).
@@ -28,7 +30,7 @@ import mkc2  # noqa: E402
 
 STARTER_BASE = 0x3E00
 STOCK = F.default_eeprom()          # QHY's header (C0, 1618:0940), model, GUID; 0xFF elsewhere
-GO = bytes([0x09, 0x90, 0x3C, 0x7F])   # any USB-MIDI event that is not a channel-1 pitch bend
+MACOS_HELLO = bytes([0x06, 0xF0, 0xF7, 0x00])   # what macOS sends a new MIDI device (2026-12-10)
 
 
 @pytest.fixture(scope="session")
@@ -67,9 +69,25 @@ def firmware_bytes(path) -> bytes:
     return bytes(mem.get(a, 0) for a in range(top))
 
 
+def usb_midi(messages) -> bytes:
+    """MIDI channel messages as USB-MIDI events: CIN = the status's high nibble."""
+    return b"".join(bytes([m[0] >> 4, *m]) for m in messages)
+
+
 def midi_stream(data: bytes) -> bytes:
     """One USB-MIDI pitch-bend event per byte: CIN 0xE, status E0, bits 0-6, bit 7."""
-    return b"".join(bytes([0x0E, 0xE0, v & 0x7F, v >> 7]) for v in data)
+    return usb_midi(mkc2.midi_messages(data)[:-1])
+
+
+def go_event(data: bytes, s2: int | None = None) -> bytes:
+    """The go message for data as sent: a channel-16 pitch bend carrying the check s2."""
+    if s2 is None:
+        s2 = mkc2.check_sums(data)[1]
+    return bytes([0x0E, 0xEF, s2 & 0x7F, s2 >> 7])
+
+
+def started(b: F.Bench, since: int, timeout_ms=200) -> bool:
+    return b.run_until(lambda: b.disconnect_count > since, timeout_ms)
 
 
 def send_midi(b: F.Bench, stream: bytes, sizes=(512,)) -> int:
@@ -159,10 +177,10 @@ def test_enumerates_as_usb_midi_with_qhy_id(image):
 
 def test_standard_requests(image):
     b = boot(image)
-    r = b.control(0x80, 0, 0, 0, 2)
-    assert r.ok and r.data == b"\x00\x00", "GET_STATUS(device): bus powered, no remote wakeup"
-    r = b.control(0x82, 0, 0, 0x02, 2)
-    assert r.ok and r.data == b"\x00\x00", "GET_STATUS(EP2): not halted"
+    for rt in (0x80, 0x82):
+        assert b.control(rt, 0, 0, 0x02 if rt == 0x82 else 0, 2).status == "stall", \
+            "GET_STATUS is stalled: no room for it, and macOS does not send it"
+    assert b.control(0x80, 8, 0, 0, 1).status == "stall", "GET_CONFIGURATION too"
     assert b.control(0x01, 11, 0, 1).ok, "SET_INTERFACE(1, 0)"
     assert b.control(0x02, 1, 0, 0x02).ok, "CLEAR_FEATURE(ENDPOINT_HALT)"
     for dtype in (3, 6, 15):                      # strings (none), qualifier, BOS
@@ -194,7 +212,7 @@ def test_midi_load_starts_the_firmware(image, firmware, profile, sizes):
     assert bytes(b.x[a] for a in range(len(fw))) == fw, "RAM holds the firmware"
     assert b.L.fx2_pc(b.m) >= STARTER_BASE, "nothing runs before the go message"
     dc = b.disconnect_count
-    assert b.ep2_out(GO)
+    assert b.ep2_out(go_event(fw))
     assert wait_renumerated(b, dc), "the firmware did not re-enumerate"
     dev = b.descriptors["device"]
     assert struct.unpack_from("<HH", dev, 8) == (profile.vid, profile.pid)
@@ -205,13 +223,73 @@ def test_midi_load_starts_the_firmware(image, firmware, profile, sizes):
 @pytest.mark.requires("d1")
 def test_midi_loaded_firmware_reads_the_kept_eeprom_bytes(image, firmware):
     b = boot(image)
-    send_midi(b, midi_stream(firmware_bytes(firmware)))
-    assert b.ep2_out(GO)
+    fw = firmware_bytes(firmware)
+    send_midi(b, midi_stream(fw))
+    assert b.ep2_out(go_event(fw))
     assert wait_renumerated(b, 0)
     r = b.control(0xC0, 0xD2, 0, 0, 64)
     assert r.ok and len(r.data) == 64
     s = Status(r.data)
     assert s.eeprom_model == tuple(STOCK[0x10:0x12]) and s.guid == STOCK[0x18:0x28]
+
+
+def test_ignores_what_macos_and_other_apps_send(image, firmware, profile):
+    """macOS sends an empty SysEx (06 F0 F7 00) to a new MIDI device right after
+    SET_CONFIGURATION (seen with diag.c on a camera, 2026-12-10). The old starter took it
+    for its go message. Nothing but the checked go may start the firmware."""
+    b = boot(image)
+    strays = [MACOS_HELLO, bytes([0x0F, 0xF8, 0, 0]), bytes([0x0F, 0xFE, 0, 0]),
+              bytes([0x09, 0x90, 0x3C, 0x7F]), bytes([0x0B, 0xB0, 0x7B, 0x00]),
+              bytes([0x0E, 0xE1, 0x01, 0x02]), bytes([0x04, 0xF0, 0x7E, 0x7F]),
+              bytes([0x07, 0x09, 0x01, 0xF7]), bytes([0x05, 0xF7, 0, 0])]
+    assert b.ep2_out(MACOS_HELLO)
+    b.run_ms(5)
+    assert b.disconnect_count == 0 and b.L.fx2_pc(b.m) >= STARTER_BASE
+    fw = firmware_bytes(firmware)
+    data = midi_stream(fw)
+    mixed = bytearray()
+    for i in range(0, len(data), 4):
+        mixed += data[i:i + 4]
+        if i // 4 % 1500 == 7:
+            mixed += strays[(i // 4 // 1500) % len(strays)]
+    mixed += b"".join(strays)
+    send_midi(b, bytes(mixed), (512, 64, 4, 260))
+    b.run_ms(5)
+    assert b.disconnect_count == 0, "a stray message started the firmware"
+    assert bytes(b.x[a] for a in range(len(fw))) == fw, "strays changed what was loaded"
+    assert b.ep2_out(go_event(fw))
+    assert wait_renumerated(b, 0)
+    assert struct.unpack_from("<HH", b.descriptors["device"], 8) == (profile.vid, profile.pid)
+
+
+def test_a_go_whose_check_does_not_match_is_ignored(image, firmware, profile):
+    b = boot(image)
+    fw = firmware_bytes(firmware)
+    send_midi(b, midi_stream(fw))
+    s2 = mkc2.check_sums(fw)[1]
+    for wrong in ((s2 + 1) & 0xFF, s2 ^ 0x80):
+        assert b.ep2_out(go_event(fw, wrong))
+        assert not started(b, 0), "started on a wrong check value"
+    assert b.ep2_out(go_event(fw)), "the right one still works"
+    assert wait_renumerated(b, 0)
+    assert struct.unpack_from("<HH", b.descriptors["device"], 8) == (profile.vid, profile.pid)
+
+
+@pytest.mark.parametrize("damage", ["drop a zero", "repeat a byte", "swap two bytes"])
+def test_the_check_catches_lost_and_reordered_bytes(image, firmware, damage):
+    fw = firmware_bytes(firmware)
+    got = bytearray(fw)
+    if damage == "drop a zero":
+        del got[next(i for i in range(1000, len(fw)) if fw[i] == 0)]
+    elif damage == "repeat a byte":
+        got.insert(5000, got[5000])
+    else:
+        i = next(i for i in range(2000, len(fw)) if fw[i] != fw[i + 1])
+        got[i], got[i + 1] = got[i + 1], got[i]
+    b = boot(image)
+    send_midi(b, midi_stream(bytes(got)))
+    assert b.ep2_out(go_event(fw))                # the check of what the app meant to send
+    assert not started(b, 0), "started damaged firmware"
 
 
 # --- the FX2's own firmware load, while the starter runs -------------------------------
@@ -258,6 +336,6 @@ def test_ram_run_brings_up_the_starter(starter_ihx, firmware, profile):
     send_midi(b, midi_stream(fw))
     assert bytes(b.x[a] for a in range(len(fw))) == fw
     dc = b.disconnect_count
-    assert b.ep2_out(GO)
+    assert b.ep2_out(go_event(fw))
     assert wait_renumerated(b, dc)
     assert struct.unpack_from("<HH", b.descriptors["device"], 8) == (profile.vid, profile.pid)

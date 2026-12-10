@@ -211,7 +211,6 @@ def compare(sent: bytes, got: dict) -> dict:
 
 # --- the run: the same steps on a camera (hw/starter_try.py diag) and on the bench -----------
 
-GO = [0x90, 0x3C, 0x7F]          # the old starter's go: any message but a channel-1 pitch bend
 PHASES = ("idle", "counter", "firmware", "firmware-paced", "rearm", "reconnect")
 
 
@@ -220,8 +219,18 @@ def pitch_bends(values) -> list[list[int]]:
 
 
 def firmware_messages(fw: bytes) -> list[list[int]]:
-    """Exactly what starter_try.py send sends: one pitch bend a byte, bit 7 in the high byte."""
+    """What starter_try.py send sends, without the go message: one pitch bend a byte,
+    bit 7 in the high byte (mkc2.midi_messages)."""
     return [[0xE0, v & 0x7F, v >> 7] for v in fw]
+
+
+def go_message(fw: bytes) -> list[int]:
+    """The starter's go message (mkc2.midi_messages): channel 16, carrying the check s2."""
+    s1 = s2 = 0
+    for d in fw:
+        s1 = (s1 + d) & 0xFF
+        s2 = (s2 + s1) & 0xFF
+    return [0xEF, s2 & 0x7F, s2 >> 7]
 
 
 def summary(got: dict) -> dict:
@@ -291,7 +300,7 @@ def run(peek, mark, send, wait, fw: bytes, phases=PHASES, idle_s: float = 20.0,
             wait(1.0)
             got = read_all(peek, with_ring=True)
             got["compare"] = compare(fw, got)
-            send([GO])
+            send([go_message(fw)])
             wait(0.5)
             after = read_all(peek)
             got["after_go"] = {"anomalies": after["stats"]["anomalies"] - got["stats"]["anomalies"],

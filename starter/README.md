@@ -1,8 +1,9 @@
 # MIDI starter (experimental)
 
-**Status: it does not work on a camera yet. From RAM on a Mac it enumerates as a MIDI
-device, but it restarts itself and OpenPole never starts (see "On the camera" below). Do
-not write it to a camera's EEPROM.**
+**Status: the first version failed on a camera (from RAM on a Mac): macOS sends every
+new MIDI device an empty SysEx, which it took for its go message. This version ignores
+everything but its own messages and checks the data before it starts. It passes on the
+emulator and has not yet run on a camera. Do not write it to a camera's EEPROM.**
 
 Apps on iPhone and iPad cannot send USB control requests to an arbitrary device, so
 they cannot load firmware into the PoleMaster the way the Android app and QHY's
@@ -20,9 +21,20 @@ OpenPole.
 3. The app sends the firmware image as MIDI pitch-bend messages on channel 1, one byte
    per message, from address 0x0000 up: data 1 is bits 0-6 of the byte, data 2 is bit
    7 (0 or 1). On the wire each is the USB-MIDI event `0E E0 lo hi`. The image must end
-   below 0x3E00 (OpenPole is linked with `--code-size 0x3e00`).
-4. The app then sends any other message, a Note On for instance. The starter jumps to
-   0x0000 and OpenPole starts, disconnects and comes back as itself.
+   below 0x3E00 (OpenPole is linked with `--code-size 0x3e00`). The starter keeps two
+   running sums of the bytes, s1 += byte and s2 += s1, both mod 256.
+4. The app then sends the go message: a pitch bend on channel 16 (`0E EF lo hi`) that
+   carries the s2 of what it sent, the same way. If it matches the starter's s2, the
+   starter jumps to 0x0000 and OpenPole starts, disconnects and comes back as itself.
+   If not, the go message is ignored and the camera has to be unplugged (30 s or more)
+   before another try: the starter does not go back to 0x0000 for a second load.
+5. Every other MIDI event is ignored, whatever it is. macOS sends an empty SysEx
+   (`06 F0 F7 00`) to every new MIDI device as soon as it is configured, and other apps
+   may send clock or anything else to every destination.
+
+`mkc2.midi_messages(firmware)` gives the whole sequence. s2 catches a lost, repeated or
+reordered byte (a lost zero byte too, which a plain sum would miss) except about 1 time
+in 256.
 
 The FX2's own firmware-load request (0xA0) is handled by the chip's USB core whatever
 the firmware is doing, so the Android app and QHY's software, which look for
@@ -42,14 +54,15 @@ offsets, where QHY's firmware and OpenPole read them. Nothing here writes to a c
 | EEPROM | Contents |
 |--------|----------|
 | 0x00-0x07 | `C2`, the camera's VID, PID and DID, configuration byte (I2C speed kept, never DISCON) |
-| 0x08-0x0B | record 1 header: 232 bytes at RAM 0x3E00 |
+| 0x08-0x0B | record 1 header: 231 bytes at RAM 0x3E00 |
 | 0x0C-0x0F | the starter's STALL path (4 bytes) |
 | 0x10-0x27 | the camera's own bytes, unchanged |
-| 0x28-0xF3 | the rest of the starter: code, then the USB descriptors |
-| 0xF4-0xFA | record 2: `ljmp start` at RAM 0x0000 |
-| 0xFB-0xFF | end record `80 01 E6 00 00` |
+| 0x28-0xF2 | the rest of the starter: code, then the USB descriptors |
+| 0xF3-0xF9 | record 2: `ljmp start` at RAM 0x0000 |
+| 0xFA-0xFE | end record `80 01 E6 00 00` |
+| 0xFF | not part of the image |
 
-The image is exactly 256 bytes, so the EEPROM must be a 256-byte part.
+The image is 255 bytes, so the EEPROM must be a 256-byte part (the camera's is).
 
 ## What the emulator checks
 
@@ -58,14 +71,20 @@ builds for a stock camera and checks that:
 
 - the image fits 256 bytes and leaves EEPROM 0x10-0x27 as they were;
 - it enumerates as USB MIDI 1.0 (Audio Control interface plus MIDI Streaming interface,
-  one embedded IN jack fed by EP2 OUT, bulk, 512 bytes) with QHY's ID, answers
-  GET_STATUS, SET_INTERFACE and CLEAR_FEATURE, and stalls string, qualifier and BOS
-  requests;
+  one embedded IN jack fed by EP2 OUT, bulk, 512 bytes) with QHY's ID, acknowledges
+  SET_INTERFACE and CLEAR_FEATURE, and stalls GET_STATUS, GET_CONFIGURATION, string,
+  qualifier and BOS requests;
 - what the EP2 buffers hold at power-on (random bytes and byte counts on the bench) is
   discarded, not taken for firmware, and nothing is written below the starter;
 - OpenPole sent as MIDI, in full 512-byte packets and in mixed sizes, lands byte for
   byte in RAM, starts on the go message, re-enumerates with its own ID, and reads the
   kept model and GUID from the EEPROM (D2);
+- macOS's empty SysEx, clock, active sensing, notes, controllers, pitch bends on other
+  channels and SysEx, before and in the middle of the load, change nothing and start
+  nothing;
+- a go message with the wrong check is ignored (and the right one still works after
+  it), and a lost zero byte, a repeated byte or two swapped bytes keep the firmware from
+  starting;
 - the Android app's sequence (0xA0 CPUCS=1, the firmware in 1 KB blocks, CPUCS=0) sent
   to the running starter brings OpenPole up the same way.
 
@@ -85,15 +104,14 @@ gives 0x06, and the starter relies on that.
   0x3F (never read; the image overwrites everything from 0x28), whether macOS and iOS
   accept this MIDI device, and the power-on values the starter relies on
   (AUTOPTRSETUP 0x06, EP2 buffers owned by the CPU).
-- GET_CONFIGURATION and GET_INTERFACE get two zero bytes where one was asked for. There
-  was no room to do better. Hosts are not known to send them in normal use.
+- GET_STATUS, GET_CONFIGURATION and GET_INTERFACE are stalled: there is no room to answer
+  them. macOS sent none of them in the diagnostic's record. Other hosts may log an error.
 - High speed only: a 512-byte bulk endpoint is not allowed at full speed.
 - No string descriptors, so the device has no name of its own.
-- Any message other than a channel-1 pitch bend starts whatever is in RAM. An app that
-  sends MIDI to every destination (MIDI clock, for instance) could start it early. The
-  app should check that the camera came back as OpenPole and otherwise ask for a replug.
-- If the go message comes before any firmware, the starter restarts and hands the EP2
-  buffers back again, which the TRM does not describe. Replugging recovers.
+- Another app that sends channel-1 pitch bends to every destination during a load would
+  add bytes to it. The check then fails and the app has to ask for a replug.
+- After a failed check the camera needs a replug: the next load would continue where
+  the last one stopped. An app must not send a second load without one.
 - Every power-up starts the starter. A host that does nothing leaves the camera as a
   MIDI device.
 - Short unplugs. hw/INCIDENT-2026-12-09.md shows a ~3 s unplug can leave the FX2 without a
@@ -104,8 +122,7 @@ gives 0x06, and the starter relies on that.
 - The starter does not bound the load address: an image of 0x3E00 bytes or more would
   overwrite it while it runs. The app must check the size.
 - After the second SKIP write, USBIRQ is read 2 CPU cycles later where the TRM's sync
-  delay asks for 3. USBIRQ does not depend on EP2, so this is harmless; there is no spare
-  byte for a `nop`.
+  delay asks for 3. USBIRQ does not depend on EP2, so this is harmless.
 
 ## On the camera (2026-12-10, from RAM, nothing written)
 
@@ -120,11 +137,19 @@ gives 0x06, and the starter relies on that.
   EP2 for its go message and jumped to 0x0000 (the shim). Sending OpenPole over CoreMIDI
   then failed the same way: it dropped off near the end of the data and kept restarting,
   and OpenPole never came up.
-- Likely causes, none confirmed: something on the Mac sends MIDI to every new destination
-  (clock, active sensing), or CoreMIDI repackages messages (it can wrap channel messages
-  in SysEx code-index packets), and the starter starts on any event that is not a
-  channel-1 pitch bend. Or the EP2 buffers are not in the state the TRM describes when it
-  looks at them. The diagnostic below tells these apart.
+- The diagnostic (below) found the cause the same day. Right after SET_CONFIGURATION
+  macOS sends the device one USB-MIDI event, `06 F0 F7 00` (an empty SysEx), and again
+  after every reconnect. The starter took it for its go message and jumped to 0x0000,
+  which in RAM is the shim: it reconnected, macOS sent the SysEx again, and so on.
+- Everything else checked out. 20 s idle: nothing arrived. 16,384 counting pitch bends:
+  all arrived, in order, none lost or repeated, in packets of 8 to 512 bytes. OpenPole as
+  MIDI (14,903 bytes), at the diagnostic's speed and at the starter's: every byte
+  arrived, sums and the last 8 KB matched. EP2 at start was as the TRM says (EP2CS 0x28,
+  EP2468STAT 0x5A, AUTOPTRSETUP 0x06), and the two SKIP writes left it empty (0x04,
+  0x59); repeating them with both buffers already armed changed nothing.
+- So this version ignores every event but its own and checks the data before it starts.
+  It also sets AUTOPTRSETUP to 0x07 instead of incrementing it, so that running `start`
+  a second time (which the old RAM loop did) cannot turn the autopointers off.
 
 ## The diagnostic (diag.c, RAM only)
 
@@ -144,14 +169,13 @@ and paced mode matches the starter. Small packets cost it about twice the starte
 ## Next steps (need the camera)
 
 1. Done: the full EEPROM backup (above).
-2. Done, failed: the starter from RAM on a Mac (above).
-3. Run the diagnostic: `python hw/starter_try.py diag` on a camera unplugged for 30 s or
-   more. Then change the starter's protocol to what it shows: take only exact channel-1
-   pitch bends, start only on a specific message, check the data before starting, and
-   retest from RAM.
-4. The same from an iPhone or iPad test app.
-5. Test short unplugs (about 3 s) with the starter running from RAM: the camera must still
+2. Done, failed: the first version from RAM on a Mac (above).
+3. Done: the diagnostic, and this version's protocol to match.
+4. This version from RAM on a Mac: `python hw/starter_try.py load`, then `send`, on a
+   camera unplugged for 30 s or more.
+5. The same from an iPhone or iPad test app.
+6. Test short unplugs (about 3 s) with the starter running from RAM: the camera must still
    come back.
-6. Only after those, and with the owner's go-ahead: write the image to the EEPROM. Write
+7. Only after those, and with the owner's go-ahead: write the image to the EEPROM. Write
    and read back everything else first, and change byte 0 from C0 to C2 last, so a failed
    write leaves a camera that still boots as stock.

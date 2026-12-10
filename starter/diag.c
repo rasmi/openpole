@@ -340,11 +340,7 @@ static void setup(void)
 		}
 		return;
 	}
-	EP0BUF[0] = 0;
-	EP0BUF[1] = 0;
-	EP0BCH = 0;
-	EP0BCL = 2;
-	EP0CS = 0x80;
+	EP0CS = 0x81;                          /* the starter stalls every other IN request */
 }
 
 static void usb_events(void)

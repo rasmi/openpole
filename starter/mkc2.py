@@ -120,6 +120,30 @@ def ram_image(starter_ihx: str) -> dict[int, int]:
     return mem
 
 
+# --- what an app sends (starter.asm's protocol) -----------------------------------------
+
+STARTER_BASE = 0x3E00               # the firmware must end below this
+
+
+def check_sums(data: bytes) -> tuple[int, int]:
+    """The starter's running sums over the bytes it took: s1 += byte, s2 += s1 (mod 256)."""
+    s1 = s2 = 0
+    for d in data:
+        s1 = (s1 + d) & 0xFF
+        s2 = (s2 + s1) & 0xFF
+    return s1, s2
+
+
+def midi_messages(firmware: bytes) -> list[list[int]]:
+    """Everything an app sends to load and start the firmware, as MIDI messages: one
+    channel-1 pitch bend per byte (data 1 = bits 0-6, data 2 = bit 7), then the go
+    message, a channel-16 pitch bend that carries s2 the same way."""
+    if len(firmware) >= STARTER_BASE:
+        raise ValueError("the firmware reaches 0x%04X: it would overwrite the starter" % len(firmware))
+    s2 = check_sums(firmware)[1]
+    return [[0xE0, v & 0x7F, v >> 7] for v in firmware] + [[0xEF, s2 & 0x7F, s2 >> 7]]
+
+
 def to_ihx(mem: dict[int, int]) -> str:
     lines = []
     addrs = sorted(mem)

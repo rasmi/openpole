@@ -96,14 +96,15 @@ def in_diag(b: F.Bench) -> bool:
 def test_enumerates_exactly_like_the_starter(diag_ihx, starter_ihx):
     b = ram_run(diag_ihx)
     s = mkc2.read_ihx(starter_ihx)
-    dev = bytes(s[a] for a in range(0x3E94, 0x3E94 + 18))
-    conf = bytes(s[a] for a in range(0x3EA6, 0x3EA6 + 63))
-    assert dev[1] == 1 and conf[1] == 2, "the starter's descriptors moved: update this test"
+    blob = bytes(s.get(a, 0) for a in range(0x3E00, 0x3F00))
+    at = blob.index(mkc2.DEVICE_DESCRIPTOR_HEAD)
+    dev = blob[at:at + 18]
+    conf = blob[at + 18:at + 18 + 63]
+    assert conf[:2] == b"\x09\x02" and conf[2] == 63
     assert b.descriptors["device"] == dev
     assert b.descriptors["config"] == conf
     assert b.configured
-    r = b.control(0x80, 0, 0, 0, 2)
-    assert r.ok and r.data == b"\x00\x00", "GET_STATUS answered as the starter does"
+    assert b.control(0x80, 0, 0, 0, 2).status == "stall", "GET_STATUS stalled, as the starter"
     assert b.get_descriptor(6, 0, 10).status == "stall", "no qualifier, as the starter"
 
 
@@ -240,7 +241,8 @@ def test_the_host_run_on_the_bench(diag_ihx, firmware):
         assert f["compare"] == {"sent": len(fw), "decoded": len(fw), "sums_match": True,
                                 "last_bytes_match": True}
         assert f["after_go"]["anomalies"] == 1
-        assert f["after_go"]["log"][0]["raw"] == "09 90 3c 7f"
+        s2 = mkc2.check_sums(fw)[1]
+        assert f["after_go"]["log"][0]["raw"] == bytes([0x0E, 0xEF, s2 & 0x7F, s2 >> 7]).hex(" ")
     assert "npak=0" in [e for e in res["rearm"]["log"] if e["type"] == "mark"][0]["before"]["EP2CS"]
     rc = res["reconnect"]["stats"]
     assert rc["bus_resets"] >= 1 and rc["setups"] >= 5

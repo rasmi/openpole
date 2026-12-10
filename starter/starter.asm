@@ -4,9 +4,14 @@
 ; enumerates as a class-compliant USB MIDI device (one MIDI destination) that keeps QHY's
 ; USB ID, 1618:0940. An app sends a firmware image as MIDI pitch-bend messages on
 ; channel 1, one byte per message (data 1 = bits 0-6, data 2 = bit 7), and the starter
-; writes the bytes to RAM from 0x0000 up. The first message that is not a channel-1
-; pitch bend starts the firmware at 0x0000. The FX2's own firmware-load request (0xA0)
-; still works while this runs, so hosts that load firmware that way are unaffected.
+; writes the bytes to RAM from 0x0000 up, keeping two running sums of them (s1 += byte,
+; s2 += s1, both mod 256). Then the app sends one pitch bend on channel 16 that carries
+; s2 the same way: if it matches, the starter starts the firmware at 0x0000; if not, it
+; ignores it, and the camera has to be unplugged before another try. Every other MIDI
+; event is ignored: macOS sends an empty SysEx (F0 F7) to every new MIDI device, and
+; other apps may send clock or other messages. The FX2's own firmware-load request
+; (0xA0) still works while this runs, so hosts that load firmware that way are
+; unaffected.
 ;
 ; mkc2.py turns the assembled file into the EEPROM image:
 ;   header   C2, the camera's VID/PID/DID, configuration byte          EEPROM 0x00-0x07
@@ -19,9 +24,14 @@
 ; The whole image must fit the 256-byte EEPROM: change a byte here and check mkc2.py's
 ; size report. Descriptors must stay word-aligned for the Setup Data Pointer.
 ;
-; Registers: r0 points into page 0xE6 (MPAGE = 0xE6) for MOVX @R0; r6 is the descriptor's
-; low address; r4 counts MIDI events; r2 is scratch. AUTOPTR1 reads the EP2 buffer,
-; AUTOPTR2 (0x0000 after reset) writes the firmware. Nothing else is assumed about RAM.
+; Registers: r0 points into page 0xE6 (MPAGE = 0xE6) for MOVX @R0; r7 is the descriptor's
+; low address; r4 counts MIDI events; r5 and r6 are s1 and s2; r2 and r3 are scratch.
+; AUTOPTR1 reads the EP2 buffer, AUTOPTR2 (0x0000 after reset) writes the firmware.
+; Nothing else is assumed about RAM.
+;
+; Standard requests: GET_DESCRIPTOR for the device and configuration descriptors is
+; answered, every other device-to-host request is stalled (there is no room for
+; GET_STATUS; macOS sends none), and every host-to-device request is acknowledged.
 MPAGE      = 0x92
 AUTOPTRH1  = 0x9A
 AUTOPTRL1  = 0x9B
@@ -30,7 +40,6 @@ APTRSETUP  = 0xAF
 ; low address bytes of registers in page 0xE6, used with MPAGE = 0xE6 and MOVX @R0
 USBIRQ     = 0x5D
 XAUTODAT1  = 0x7B
-EP0BCH     = 0x8A
 EP2BCH     = 0x90
 EP2BCL     = 0x91
 EP0CS      = 0xA0
@@ -48,7 +57,10 @@ stall:  mov     a,#0x81                 ; STALL (4 bytes ahead of the kept EEPRO
 kept:   .db 0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
         .db 0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
 start:  mov     MPAGE,#0xE6
-        inc     APTRSETUP               ; 0x06 after reset: 0x07 enables the autopointers
+        mov     APTRSETUP,#0x07         ; enable both autopointers, incrementing
+        clr     a
+        mov     r5,a                    ; s1
+        mov     r6,a                    ; s2
         mov     r0,#EP2BCL              ; at power-on both EP2 buffers belong to the CPU;
         mov     a,#0x80                 ; hand both to the host with two SKIP writes
         movx    @r0,a
@@ -64,37 +76,26 @@ loop:   mov     r0,#USBIRQ
         jnb     0xE7,ack                ; host-to-device (SET_CONFIGURATION...): ACK
         inc     r0
         movx    a,@r0                   ; bRequest
-        cjne    a,#6,status
+        cjne    a,#6,stall              ; only GET_DESCRIPTOR
         inc     r0
         inc     r0
         movx    a,@r0                   ; descriptor type
-        mov     r6,#<dev
+        mov     r7,#<dev
         dec     a
         jz      send
-        mov     r6,#<conf
+        mov     r7,#<conf
         dec     a
         jnz     stall                   ; only device and configuration descriptors
 send:   mov     r0,#SUDPTRH
         mov     a,#>dev
         movx    @r0,a
         inc     r0
-        mov     a,r6
+        mov     a,r7
         movx    @r0,a                   ; SUDPTRL: the core sends the descriptor
 ack:    mov     a,#0x80                 ; clear HSNAK: ACK the status stage
 cs:     mov     r0,#EP0CS
         movx    @r0,a
         sjmp    loop
-status: mov     dptr,#0xE740            ; other IN requests (GET_STATUS): two zero bytes
-        clr     a
-        movx    @dptr,a
-        inc     dptr
-        movx    @dptr,a
-        mov     r0,#EP0BCH
-        movx    @r0,a
-        inc     r0
-        mov     a,#2
-        movx    @r0,a
-        sjmp    ack
 ep:     mov     a,EP2468STAT
         jb      0xE0,loop               ; EP2 empty
         mov     r0,#EP2BCH
@@ -111,19 +112,28 @@ ep:     mov     a,EP2468STAT
         mov     r4,a
         mov     AUTOPTRH1,#0xF0
         mov     AUTOPTRL1,#0x00
-pkt:    mov     r0,#XAUTODAT1
+pkt:    mov     r0,#XAUTODAT1           ; every USB-MIDI event is 4 bytes: read them all
         movx    a,@r0                   ; cable number / CIN
         movx    a,@r0                   ; status
-        cjne    a,#0xE0,go              ; not pitch bend on channel 1: start the firmware
+        mov     r3,a
         movx    a,@r0                   ; data 1: bits 0-6
         mov     r2,a
         movx    a,@r0                   ; data 2: bit 7 (0 or 1)
         rr      a
-        orl     a,r2
+        orl     a,r2                    ; the byte
+        cjne    r3,#0xE0,other
         inc     r0                      ; XAUTODAT2 (AUTOPTR2 is 0x0000 after reset)
         movx    @r0,a
-        djnz    r4,pkt
+        add     a,r5
+        mov     r5,a                    ; s1 += byte
+        add     a,r6
+        mov     r6,a                    ; s2 += s1
+next:   djnz    r4,pkt
         sjmp    done
+other:  cjne    r3,#0xEF,next           ; not pitch bend on channel 16: ignore it
+        xrl     a,r6
+        jnz     next                    ; its byte is not s2: ignore it
+        ljmp    0x0000                  ; start the firmware
 dev:    .db 18,1,0x00,0x02,0,0,0,64, 0x18,0x16,0x40,0x09, 0x00,0x00, 0,0,0,1
 conf:   .db 9,2,63,0,2,1,0,0x80,50      ; 2 interfaces, bus powered, 100 mA
         .db 9,4,0,0,0,1,1,0,0           ; Audio Control interface (required by USB MIDI 1.0)
@@ -133,4 +143,3 @@ conf:   .db 9,2,63,0,2,1,0,0x80,50      ; 2 interfaces, bus powered, 100 mA
         .db 6,0x24,2,1,1,0              ;   embedded MIDI IN jack 1
         .db 9,5,0x02,2,0x00,0x02,0,0,0  ;   EP2 OUT, bulk, 512 bytes
         .db 5,0x25,1,1,1                ;   CS endpoint: feeds jack 1
-go:     ljmp    0x0000                  ; after the descriptors, to keep them word-aligned
