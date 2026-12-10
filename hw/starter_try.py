@@ -2,15 +2,7 @@
 
     python hw/starter_try.py all        # everything below, in order
     python hw/starter_try.py load       # starter into RAM with 0xA0; it comes back as MIDI
-    python hw/starter_try.py load --park    # the same with PARK = 1 (starter.asm): see below
-    python hw/starter_try.py load --parksof # the same with PARKSOF = 1: parks when SOFs stop
-    python hw/starter_try.py load --parkvec # the same with PARKVEC = 1: a restart parks
-    python hw/starter_try.py load --parkboth    # PARKSOF and PARKVEC together
     python hw/starter_try.py check      # what the camera is now: ID, interface classes, ports
-    python hw/starter_try.py spin       # control test: a 2-byte loop, USB left to the chip
-    python hw/starter_try.py spin --after   # after the unplug: CPU back in reset, RAM compared
-    python hw/starter_try.py probe      # unplug-timing probe (starter/probe.c), USB left to the chip
-    python hw/starter_try.py probe --after  # after the unplug: CPU back in reset, timings decoded
     python hw/starter_try.py send       # OpenPole over CoreMIDI, then the go message
     python hw/starter_try.py eeprom     # full EEPROM backup and size check, through OpenPole
     python hw/starter_try.py watch -s 120   # print USB ID changes (for unplug tests)
@@ -33,33 +25,15 @@ and every USB-MIDI event that arrives, and this script reads that back with vend
     reconnect       disconnect, reconnect and re-arm, as the starter's go does in RAM
 
 It needs a stock camera (unplugged for 30 s or more, back as 1618:0940), and leaves the
-diagnostic running: unplug for 30 s or more afterwards.
-
-`load --park` loads build/starter-park.ihx (`make starter-park`): on a USB suspend after
-enumeration, which is also what a pulled cable looks like, it hands USB back to the chip
-(RENUM = 0). The test is one short unplug (about 3 s) with `watch` running: a camera that
-comes back as 1618:0940 with vendor-class (255) interfaces (`check`) is stock again; one
-that does not come back, or comes back as anything else, is stuck as before and needs a
-long unplug (30 s).
-
-`spin` is the control for that: it loads `sjmp .` at 0x0000 into a stock camera and
-releases the CPU. Nothing touches USB, so RENUM stays 0 and the chip's own device keeps
-answering exactly as on a stock camera; the only difference from stock is a running CPU.
-It saves all 16 KB of RAM (read with the CPU still in reset) first. After one short unplug,
-`spin --after` (only if the camera is back as the bare loader) holds the CPU in reset again,
-which is the stock state, reads the 16 KB and compares.
-
-`probe` loads starter/probe.c the same way (USB left to the chip, so a short unplug leaves
-the camera stock): it times how long the CPU keeps running after the host's SOFs stop and
-whether SUSP comes first. To check that SOFs arrive it holds the CPU in reset after 5 s,
-reads the probe's status, and releases it again (a 0xA0 read while the CPU runs returns
-the code the CPU is fetching, not RAM); the probe then starts over. After one short unplug, `probe --after` holds the CPU in reset,
-reads the 16 KB and decodes the timings (starter/probe.py). Its full record goes to
+diagnostic running: unplug for 30 s or more afterwards. Its full record goes to
 hw/recordings/diag_<time>.json; the summary is printed.
 
 Needs what pmhw needs, plus python-rtmidi for CoreMIDI (`pip install python-rtmidi`),
-build/openpole.hex, build/starter.ihx, build/starter-park.ihx and build/starter-diag.ihx
-(`make`, `make starter`, `make starter-park`, `make starter-diag`). Each step prints JSON and appends it to hw/recordings/results.jsonl.
+build/openpole.hex, build/starter.ihx and build/starter-diag.ihx (`make`, `make starter`,
+`make starter-diag`). Each step prints JSON and appends it to hw/recordings/results.jsonl.
+
+The quick-unplug experiments of 2026-12-10 (the parking variants, `spin` and `probe`) are
+in the history at 587a193 and written up in hw/INCIDENT-2026-12-10.md.
 """
 from __future__ import annotations
 
@@ -78,17 +52,11 @@ sys.path.insert(0, str(ROOT / "starter"))
 import pmhw as P  # noqa: E402
 import mkc2  # noqa: E402
 import diagread as D  # noqa: E402
-import probe as PR  # noqa: E402
 
 OUT = HERE / "recordings"
 OUT.mkdir(exist_ok=True)
 FIRMWARE = ROOT / "build" / "openpole.hex"
 STARTER = ROOT / "build" / "starter.ihx"
-STARTER_PARK = ROOT / "build" / "starter-park.ihx"
-STARTER_PARKSOF = ROOT / "build" / "starter-parksof.ihx"
-STARTER_PARKVEC = ROOT / "build" / "starter-parkvec.ihx"
-STARTER_PARKBOTH = ROOT / "build" / "starter-parkboth.ihx"
-PROBE = ROOT / "build" / "starter-probe.ihx"
 DIAG = ROOT / "build" / "starter-diag.ihx"
 
 
@@ -148,8 +116,7 @@ def bare_loader() -> bool:
     return bool(classes) and all(c == 255 for c in classes)
 
 
-def step_load(park: bool = False, parksof: bool = False, parkvec: bool = False,
-              parkboth: bool = False) -> dict:
+def step_load() -> dict:
     ids = P.list_ids()
     if P.STOCK not in ids or not bare_loader():
         emit("load", {"ok": False, "ids": [f"{v:04x}:{p:04x}" for v, p in ids],
@@ -158,9 +125,7 @@ def step_load(park: bool = False, parksof: bool = False, parkvec: bool = False,
         raise SystemExit(1)
     before = midi_ports()
     hexfile = OUT / "starter-ram.hex"
-    src = (STARTER_PARKBOTH if parkboth else STARTER_PARKVEC if parkvec
-           else STARTER_PARKSOF if parksof else STARTER_PARK if park else STARTER)
-    hexfile.write_text(mkc2.to_ihx(mkc2.ram_image(src.read_text())))
+    hexfile.write_text(mkc2.to_ihx(mkc2.ram_image(STARTER.read_text())))
     r = P.load_firmware(hexfile, loader=P.STOCK)
     gone = P.wait_gone(P.STOCK, 3)
     back = P.wait_for([P.STOCK], 10)
@@ -172,7 +137,7 @@ def step_load(park: bool = False, parksof: bool = False, parkvec: bool = False,
             break
         time.sleep(0.5)
     new = sorted(set(ports) - set(before))
-    res = {"ok": bool(back) and bool(new), "starter": src.name, "load": r, "left_bus_after_s": gone,
+    res = {"ok": bool(back) and bool(new), "load": r, "left_bus_after_s": gone,
            "back_as_1618_0940": back, "midi_ports_before": before, "new_midi_ports": new,
            "macos_usb_view": usb_view()}
     emit("load", res)
@@ -278,117 +243,6 @@ def step_watch(seconds: float):
             last = ids
         time.sleep(0.1)
     emit("watch", {"changes": seen})
-
-
-SPIN = bytes([0x80, 0xFE])       # sjmp . at 0x0000
-
-
-def read_ram(h, top: int = 0x4000, chunk: int = 1024) -> bytes:
-    """All of the FX2LP's 16 KB with 0xA0, in aligned blocks (see pmhw.load_firmware)."""
-    return b"".join(bytes(h.controlRead(0xC0, 0xA0, s, 0, min(chunk, top - s), timeout=1000))
-                    for s in range(0, top, chunk))
-
-
-def step_spin(after: bool) -> dict:
-    name = "spin-after" if after else "spin"
-    if not bare_loader():
-        emit(name, {"ok": False, "ids": [f"{v:04x}:{p:04x}" for v, p in P.list_ids()],
-                    "interface_classes": camera_interface_classes(),
-                    "note": "not the bare loader (vendor class): nothing sent"})
-        raise SystemExit(1)
-    with P.usb1.USBContext() as c:
-        h = c.openByVendorIDAndProductID(*P.STOCK)
-        h.controlWrite(0x40, 0xA0, P.CPUCS, 0, b"\x01", timeout=1000)   # CPU held in reset
-        if after:
-            ram = read_ram(h)
-            stamp = time.strftime("%Y%m%d-%H%M%S")
-            (OUT / f"spin_after_{stamp}.bin").write_bytes(ram)
-            befores = sorted(OUT.glob("spin_before_*.bin"))
-            res = {"ok": True, "cpu": "held in reset (stock state)", "ram_head": ram[:16].hex(" "),
-                   "loop_intact": ram[:2] == SPIN}
-            if befores:
-                old = befores[-1].read_bytes()
-                diff = [a for a in range(len(ram)) if ram[a] != old[a]]
-                res.update({"compared_with": befores[-1].name, "bytes_changed": len(diff),
-                            "first_changed": [f"0x{a:04X}" for a in diff[:16]]})
-            h.close()
-            emit(name, res)
-            return res
-        h.controlWrite(0x40, 0xA0, 0x0000, 0, SPIN, timeout=1000)
-        ram = read_ram(h)
-        if ram[:2] != SPIN:
-            h.close()
-            emit(name, {"ok": False, "ram_head": ram[:16].hex(" "),
-                        "note": "the loop did not read back: CPU left in reset"})
-            raise SystemExit(1)
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        (OUT / f"spin_before_{stamp}.bin").write_bytes(ram)
-        h.controlWrite(0x40, 0xA0, P.CPUCS, 0, b"\x00", timeout=1000)   # the CPU runs sjmp .
-        released = time.strftime("%H:%M:%S")
-        h.close()
-    w = BusWatch()
-    w.start()
-    time.sleep(10)
-    changes = w.stop()
-    classes = camera_interface_classes()
-    res = {"ok": len(changes) == 1 and bool(classes) and all(c == 255 for c in classes),
-           "released_at": released, "bus_changes_10s": changes,
-           "interface_classes": classes, "saved": f"spin_before_{stamp}.bin"}
-    emit(name, res)
-    return res
-
-
-def step_probe(after: bool) -> dict:
-    name = "probe-after" if after else "probe"
-    if not bare_loader():
-        emit(name, {"ok": False, "ids": [f"{v:04x}:{p:04x}" for v, p in P.list_ids()],
-                    "interface_classes": camera_interface_classes(),
-                    "note": "not the bare loader (vendor class): nothing sent"})
-        raise SystemExit(1)
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    if after:
-        with P.usb1.USBContext() as c:
-            h = c.openByVendorIDAndProductID(*P.STOCK)
-            h.controlWrite(0x40, 0xA0, P.CPUCS, 0, b"\x01", timeout=1000)   # CPU held in reset
-            ram = read_ram(h)
-            h.close()
-        (OUT / f"probe_after_{stamp}.bin").write_bytes(ram)
-        res = {"ok": True, "cpu": "held in reset (stock state)", "saved": f"probe_after_{stamp}.bin",
-               **PR.decode(ram)}
-        emit(name, res)
-        return res
-    r = P.load_firmware(PROBE, verify=True, loader=P.STOCK)
-    t_release = time.monotonic()
-    time.sleep(5.0)
-    # 0xA0 reads while the CPU runs return what the 8051 is fetching, not RAM (seen on the
-    # camera, 2026-12-10): hold the CPU in reset to read the status, then release it again,
-    # and the probe starts over (it clears its RAM and counts again).
-    with P.usb1.USBContext() as c:
-        h = c.openByVendorIDAndProductID(*P.STOCK)
-        h.controlWrite(0x40, 0xA0, P.CPUCS, 0, b"\x01", timeout=1000)
-        held = time.monotonic() - t_release
-        st = bytes(h.controlRead(0xC0, 0xA0, PR.ST, 0, 16, timeout=1000))
-        tape = bytes(h.controlRead(0xC0, 0xA0, PR.TAPE, 0, 16, timeout=1000))
-        h.controlWrite(0x40, 0xA0, P.CPUCS, 0, b"\x00", timeout=1000)
-        h.close()
-    status = {"magic": st[:4].decode("latin-1"), "sofs": int.from_bytes(st[4:8], "little"),
-              "run": st[8], "active": st[9], "susps": st[10], "tape_head": tape.hex(" "),
-              "ran_s": round(held, 2)}
-    sof_rate = round(status["sofs"] / max(held - 0.15, 0.1))     # it clears RAM for ~0.1 s first
-    w = BusWatch()
-    w.start()
-    time.sleep(8)
-    changes = w.stop()
-    classes = camera_interface_classes()
-    res = {"ok": (status["magic"] == "PRB1" and 7000 <= sof_rate <= 9000
-                  and status["active"] == 0 and status["run"] == PR.RUN0 and not any(tape)
-                  and len(changes) == 1 and bool(classes) and all(c == 255 for c in classes)),
-           "load": r, "status": status, "sofs_per_s": sof_rate, "bus_changes_8s": changes,
-           "interface_classes": classes,
-           "note": "ok: SOFs arrived (8000 a second at high speed) with no tape started; the "
-                   "probe was released again and runs afresh: ready for one short unplug"}
-    emit(name, res)
-    return res
 
 
 def step_check() -> dict:
@@ -582,18 +436,7 @@ def step_diag(port: str | None, phases: list[str], idle_s: float) -> dict:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("step", choices=["all", "load", "send", "eeprom", "watch", "check", "spin",
-                                     "probe", "diag"])
-    ap.add_argument("--after", action="store_true",
-                    help="spin, probe: after the unplug, hold the CPU in reset and read RAM")
-    ap.add_argument("--park", action="store_true",
-                    help="load: the PARK = 1 starter (build/starter-park.ihx)")
-    ap.add_argument("--parksof", action="store_true",
-                    help="load: the PARKSOF = 1 starter (build/starter-parksof.ihx)")
-    ap.add_argument("--parkvec", action="store_true",
-                    help="load: the PARKVEC = 1 starter (build/starter-parkvec.ihx)")
-    ap.add_argument("--parkboth", action="store_true",
-                    help="load: PARKSOF and PARKVEC together (build/starter-parkboth.ihx)")
+    ap.add_argument("step", choices=["all", "load", "send", "eeprom", "watch", "check", "diag"])
     ap.add_argument("--port", help="CoreMIDI destination name for 'send' and 'diag'")
     ap.add_argument("-s", "--seconds", type=float, default=60)
     ap.add_argument("--phases", default=",".join(D.PHASES),
@@ -601,7 +444,7 @@ def main():
     ap.add_argument("--idle", type=float, default=20, help="diag: seconds of the idle phase")
     a = ap.parse_args()
     if a.step in ("load", "all"):
-        r = step_load(a.park, a.parksof, a.parkvec, a.parkboth)
+        r = step_load()
         if not r["ok"] and a.step == "all":
             raise SystemExit(1)
     if a.step in ("send", "all"):
@@ -612,10 +455,6 @@ def main():
         step_watch(a.seconds)
     if a.step == "check":
         step_check()
-    if a.step == "spin":
-        step_spin(a.after)
-    if a.step == "probe":
-        step_probe(a.after)
     if a.step == "diag":
         step_diag(a.port, [p for p in a.phases.split(",") if p], a.idle)
 

@@ -33,21 +33,16 @@ STOCK = F.default_eeprom()          # QHY's header (C0, 1618:0940), model, GUID;
 MACOS_HELLO = bytes([0x06, 0xF0, 0xF7, 0x00])   # what macOS sends a new MIDI device (2026-12-10)
 
 
-def assemble(tmp_path_factory, name: str, symbol: str | None = None) -> str:
-    """starter/starter.asm assembled, with symbol (PARK or PARKSOF) set to 1 as the Makefile
-    does it, or build/<name>.ihx if it is newer than the source."""
+def assemble(tmp_path_factory, name: str) -> str:
+    """starter/starter.asm assembled, or build/<name>.ihx if it is newer than the source."""
     src = ROOT / "starter" / "starter.asm"
     built = ROOT / "build" / (name + ".ihx")
     if built.exists() and built.stat().st_mtime >= src.stat().st_mtime:
         return built.read_text()
     if not (shutil.which("sdas8051") and shutil.which("sdld")):
         pytest.skip("sdas8051/sdld (SDCC) not installed and build/%s.ihx not built" % name)
-    text = src.read_text()
-    if symbol:
-        assert text.count("\n%s = 0 " % symbol) == 1
-        text = text.replace("\n%s = 0 " % symbol, "\n%s = 1 " % symbol)
     d = tmp_path_factory.mktemp(name)
-    (d / (name + ".asm")).write_text(text)
+    (d / (name + ".asm")).write_text(src.read_text())
     subprocess.run(["sdas8051", "-plosgff", str(d / (name + ".rel")), str(d / (name + ".asm"))],
                    check=True, capture_output=True)
     subprocess.run(["sdld", "-i", str(d / (name + ".ihx")), str(d / (name + ".rel"))], check=True,
@@ -58,38 +53,6 @@ def assemble(tmp_path_factory, name: str, symbol: str | None = None) -> str:
 @pytest.fixture(scope="session")
 def starter_ihx(tmp_path_factory):
     return assemble(tmp_path_factory, "starter")
-
-
-@pytest.fixture(scope="session")
-def park_ihx(tmp_path_factory):
-    return assemble(tmp_path_factory, "starter-park", "PARK")
-
-
-@pytest.fixture(scope="session")
-def parksof_ihx(tmp_path_factory):
-    return assemble(tmp_path_factory, "starter-parksof", "PARKSOF")
-
-
-@pytest.fixture(scope="session")
-def parkvec_ihx(tmp_path_factory):
-    return assemble(tmp_path_factory, "starter-parkvec", "PARKVEC")
-
-
-@pytest.fixture(scope="session")
-def parkboth_ihx(tmp_path_factory):
-    """PARKSOF and PARKVEC together. Built here (assemble sets one symbol) unless fresh."""
-    built = ROOT / "build" / "starter-parkboth.ihx"
-    src = ROOT / "starter" / "starter.asm"
-    if built.exists() and built.stat().st_mtime >= src.stat().st_mtime:
-        return built.read_text()
-    if not (shutil.which("sdas8051") and shutil.which("sdld")):
-        pytest.skip("sdas8051/sdld (SDCC) not installed and build/starter-parkboth.ihx not built")
-    text = src.read_text().replace("\nPARKSOF = 0 ", "\nPARKSOF = 1 ").replace("\nPARKVEC = 0 ", "\nPARKVEC = 1 ")
-    d = tmp_path_factory.mktemp("parkboth")
-    (d / "p.asm").write_text(text)
-    subprocess.run(["sdas8051", "-plosgff", str(d / "p.rel"), str(d / "p.asm")], check=True, capture_output=True)
-    subprocess.run(["sdld", "-i", str(d / "p.ihx"), str(d / "p.rel")], check=True, capture_output=True)
-    return (d / "p.ihx").read_text()
 
 
 @pytest.fixture(scope="session")
@@ -389,205 +352,15 @@ def test_ram_run_brings_up_the_starter(starter_ihx, firmware, profile):
     assert struct.unpack_from("<HH", b.descriptors["device"], 8) == (profile.vid, profile.pid)
 
 
-# --- PARK = 1: hand USB back to the chip on suspend (RAM only for now) --------------------
-
 def is_midi(d: dict) -> bool:
     return [x[5:7] for x in descriptors(d["config"]) if x[1] == 4] == [b"\x01\x01", b"\x01\x03"]
 
 
-def load_over_0xa0(b: F.Bench, firmware) -> bool:
-    """A Mac or PoleFaster loading OpenPole into a stock camera: CPUCS=1, blocks, CPUCS=0."""
-    dc = b.disconnect_count
-    assert b.control(0x40, LOADER_REQUEST, CPUCS_ADDR, 0, b"\x01").ok
-    for addr, data in android_blocks(firmware):
-        assert b.control(0x40, LOADER_REQUEST, addr, 0, bytes(data)).ok
-    b.control(0x40, LOADER_REQUEST, CPUCS_ADDR, 0, b"\x00")
-    return wait_renumerated(b, dc)
-
-
-def test_the_eeprom_starter_does_not_park(starter_ihx):
-    """PARK is off in the EEPROM build: a suspend leaves it a MIDI device."""
+def test_a_suspend_leaves_it_a_midi_device(starter_ihx):
+    """A host that suspends the bus and resumes it finds the starter still a MIDI device."""
     b, d = ram_run(starter_ihx)
     b.suspend()
     assert b.renum and not b.oscillator_stopped
     b.resume()
     b.bus_reset()
     assert is_midi(b.enumerate())
-
-
-def test_park_hands_usb_back_to_the_chip_on_suspend(park_ihx, firmware, profile):
-    """The bus goes quiet after high-speed enumeration (suspend, or a pulled cable): the
-    starter clears RENUM, so the chip's own USB device answers the next enumeration as on a
-    stock camera (vendor class, QHY's ID) and a host can load OpenPole with 0xA0."""
-    b, d = ram_run(park_ihx)
-    assert is_midi(d)
-    assert struct.unpack_from("<HH", d["device"], 8) == (0x1618, 0x0940)
-    b.suspend()
-    assert not b.renum, "RENUM still set 7 ms after the suspend interrupt"
-    assert not b.oscillator_stopped, "the chip's USB device needs the clock"
-    assert b.x[0xE680] & 0x0B == 0, "USBCS should be all clear: RENUM, DISCON, NOSYNSOF"
-    b.run_ms(50)
-    b.resume()
-    b.bus_reset()                                 # the cable back in
-    dev = b.enumerate()["device"]
-    assert struct.unpack_from("<HH", dev, 8) == (0x1618, 0x0940)
-    assert dev[4:7] == b"\xff\xff\xff", "not the chip's own (vendor class) device"
-    assert load_over_0xa0(b, firmware), "OpenPole did not come up after a 0xA0 load"
-    assert struct.unpack_from("<HH", b.descriptors["device"], 8) == (profile.vid, profile.pid)
-
-
-def test_park_ignores_a_suspend_before_high_speed_enumeration(park_ihx, firmware, profile):
-    """The bus is idle at power-on until the host resets it, so SUSP comes before the
-    high-speed handshake: the starter must clear it and stay, or it would park on it later."""
-    b, d = ram_run(park_ihx)
-    b.L.fx2_setv(b.m, 4, 0)                       # not (yet) high speed: HSM = 0
-    b.suspend()
-    assert b.renum, "parked on a suspend before high-speed enumeration"
-    b.resume()
-    b.L.fx2_setv(b.m, 4, 1)                       # HSM = 1 again, as after the handshake
-    b.run_ms(20)
-    assert b.renum, "parked later on a stale suspend"
-    fw = firmware_bytes(firmware)
-    send_midi(b, midi_stream(fw))
-    dc = b.disconnect_count
-    assert b.ep2_out(go_event(fw))
-    assert wait_renumerated(b, dc)
-    assert struct.unpack_from("<HH", b.descriptors["device"], 8) == (profile.vid, profile.pid)
-
-
-# --- PARKSOF = 1: hand USB back to the chip when the SOFs stop (RAM only for now) ----------
-
-def pull_cable(b: F.Bench, us: float) -> float | None:
-    """Disconnect (no more SOFs) and run up to us microseconds; when RENUM went to 0."""
-    t0 = b.now_us()
-    b.L.fx2_setv(b.m, 3, 0)
-    ok = b.run_until(lambda: not b.renum, us / 1000, poll_us=10)
-    return b.now_us() - t0 if ok else None
-
-
-def test_parksof_hands_usb_back_within_half_a_millisecond_of_the_last_sof(parksof_ihx, firmware, profile):
-    b, d = ram_run(parksof_ihx)
-    assert is_midi(d)
-    b.run_ms(50)
-    assert b.renum, "parked with the host there"
-    t = pull_cable(b, 2000)
-    assert t is not None and t <= 500, "RENUM still set %s us after the cable went" % t
-    assert not b.oscillator_stopped and b.x[0xE680] & 0x0B == 0
-    b.L.fx2_setv(b.m, 3, 1)                       # the cable back in
-    b.bus_reset()
-    dev = b.enumerate()["device"]
-    assert dev[4:7] == b"\xff\xff\xff" and struct.unpack_from("<HH", dev, 8) == (0x1618, 0x0940)
-    assert load_over_0xa0(b, firmware), "OpenPole did not come up after a 0xA0 load"
-    assert struct.unpack_from("<HH", b.descriptors["device"], 8) == (profile.vid, profile.pid)
-
-
-def test_parksof_loads_and_starts_the_firmware_with_the_host_there(parksof_ihx, firmware, profile):
-    b, d = ram_run(parksof_ihx)
-    fw = firmware_bytes(firmware)
-    send_midi(b, midi_stream(fw), sizes=(4, 508, 64, 256, 260, 124))
-    assert b.renum
-    dc = b.disconnect_count
-    assert b.ep2_out(go_event(fw))
-    assert wait_renumerated(b, dc)
-    assert struct.unpack_from("<HH", b.descriptors["device"], 8) == (profile.vid, profile.pid)
-
-
-def test_parksof_is_not_armed_before_the_host_configures_it(parksof_ihx):
-    """Before its first host-to-device request (SET_CONFIGURATION) a host may reset the bus
-    again (no SOFs for 10 ms or more), and stale SOF flags may be there from before: it
-    must not park then."""
-    b = F.Bench(mkc2.ram_image(parksof_ihx), eeprom=STOCK)
-    b.L.fx2_setv(b.m, 20, 1)
-    b.x[0xE65D] |= 0x02                           # a SOF flag left from before the load
-    b.auto_enumerate = False
-    assert b.run_until(lambda: b.disconnect_count > 0 and b.usb_connected and b.renum, 3000)
-    b.L.fx2_setv(b.m, 10, 1)                      # no SOFs for 20 ms: a slow bus reset
-    b.run_ms(20)
-    b.L.fx2_setv(b.m, 10, 0)
-    assert b.get_descriptor(1, 0, 64).ok
-    b.L.fx2_setv(b.m, 10, 1)                      # and another, after the first request
-    b.run_ms(20)
-    b.L.fx2_setv(b.m, 10, 0)
-    assert b.renum, "parked before the host configured it"
-    assert is_midi(b.enumerate())
-    b.run_ms(20)
-    assert b.renum
-
-
-# --- PARKVEC = 1: a restart at 0x0000 parks (RAM only for now) ----------------------------
-
-def restart_cpu(b: F.Bench):
-    """The CPU starts again at 0x0000 with RAM as it is (what a short unplug seems to do)."""
-    b.L.fx2_setv(b.m, 14, 1)
-    b.run_us(10)
-    b.L.fx2_setv(b.m, 14, 0)
-
-
-def test_parkvec_points_the_reset_vector_at_a_park(parkvec_ihx, firmware, profile):
-    b, d = ram_run(parkvec_ihx)
-    assert is_midi(d)
-    assert b.x[0] == 0x02 and (b.x[1], b.x[2]) != (mkc2.SHIM_BASE >> 8, mkc2.SHIM_BASE & 0xFF)
-    assert [b.x[mkc2.SHIM_BASE + i] for i in range(3)] == [b.x[i] for i in range(3)], \
-        "the shim should jump to the park too"
-    b.run_ms(20)
-    assert b.renum
-    restart_cpu(b)
-    assert b.run_until(lambda: not b.renum, 1), "a restart at 0x0000 did not clear RENUM"
-    assert b.usb_connected and b.x[0xE680] & 0x0B == 0
-    b.bus_reset()                                 # the cable back in
-    dev = b.enumerate()["device"]
-    assert dev[4:7] == b"\xff\xff\xff" and struct.unpack_from("<HH", dev, 8) == (0x1618, 0x0940)
-    assert load_over_0xa0(b, firmware), "OpenPole did not come up after a 0xA0 load"
-    assert struct.unpack_from("<HH", b.descriptors["device"], 8) == (profile.vid, profile.pid)
-
-
-def test_parkvec_still_loads_and_starts_the_firmware(parkvec_ihx, firmware, profile):
-    b, d = ram_run(parkvec_ihx)
-    fw = firmware_bytes(firmware)
-    send_midi(b, midi_stream(fw), sizes=(4, 508, 64, 256, 260, 124))
-    assert bytes(b.x[a] for a in range(len(fw))) == fw, "the firmware's own vector should replace the park's"
-    dc = b.disconnect_count
-    assert b.ep2_out(go_event(fw))
-    assert wait_renumerated(b, dc)
-    assert struct.unpack_from("<HH", b.descriptors["device"], 8) == (profile.vid, profile.pid)
-
-
-def test_without_parkvec_a_restart_runs_the_shim_again(starter_ihx):
-    """Why PARKVEC: in the RAM test a restart at 0x0000 runs the shim, which sets RENUM
-    and reconnects, whatever the starter did before."""
-    b, d = ram_run(starter_ihx)
-    dc = b.disconnect_count
-    restart_cpu(b)
-    assert b.run_until(lambda: b.disconnect_count > dc, 100)
-    assert b.renum
-
-
-def test_parkboth_parks_on_the_cable_and_on_a_restart(parkboth_ihx, firmware, profile):
-    """PARKSOF and PARKVEC together: the SOFs stopping parks it, and a restart after that
-    parks it again instead of reaching the shim."""
-    b, d = ram_run(parkboth_ihx)
-    assert is_midi(d)
-    b.run_ms(20)
-    assert b.renum
-    assert [b.x[mkc2.SHIM_BASE + i] for i in range(3)] == [b.x[i] for i in range(3)]
-    t = pull_cable(b, 2000)
-    assert t is not None and t <= 500
-    restart_cpu(b)
-    b.run_ms(100)
-    assert not b.renum and b.disconnect_count == 1, "a restart turned RENUM on or reconnected"
-    b.L.fx2_setv(b.m, 3, 1)
-    b.bus_reset()
-    dev = b.enumerate()["device"]
-    assert dev[4:7] == b"\xff\xff\xff"
-    assert load_over_0xa0(b, firmware)
-    assert struct.unpack_from("<HH", b.descriptors["device"], 8) == (profile.vid, profile.pid)
-
-
-def test_parkboth_still_loads_and_starts_the_firmware(parkboth_ihx, firmware, profile):
-    b, d = ram_run(parkboth_ihx)
-    fw = firmware_bytes(firmware)
-    send_midi(b, midi_stream(fw), sizes=(4, 508, 64, 256, 260, 124))
-    dc = b.disconnect_count
-    assert b.ep2_out(go_event(fw))
-    assert wait_renumerated(b, dc)
-    assert struct.unpack_from("<HH", b.descriptors["device"], 8) == (profile.vid, profile.pid)

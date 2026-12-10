@@ -121,10 +121,10 @@ gives 0x06, and the starter relies on that.
   chip's own USB device answers and the camera comes back as stock; with RENUM = 1 (the
   starter, OpenPole, QHY's firmware) it is stuck until unplugged for 30 s. So a quick
   replug before the app has loaded OpenPole now needs the 30 s unplug too, as one after
-  it already does. Parking (clearing RENUM when the SOFs stop, and pointing 0x0000 at a
-  park) came back 1 of 2 from RAM and would add about 50 bytes; it is not used. Notes:
-  hw/INCIDENT-2026-12-10.md on main. The RAM-test variants (PARK, PARKSOF, PARKVEC,
-  `make starter-park` and so on) stay for reference.
+  it already does. Parking (handing USB back to the chip when the cable goes) came back
+  1 of 6 across four RAM-test builds and would add about 50 bytes; it is not used. Notes:
+  hw/INCIDENT-2026-12-10.md. The test builds and the unplug probe are in the history at
+  587a193.
 - The starter does not bound the load address: an image of 0x3E00 bytes or more would
   overwrite it while it runs. The app must check the size.
 - After the second SKIP write, USBIRQ is read 2 CPU cycles later where the TRM's sync
