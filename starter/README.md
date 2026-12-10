@@ -1,12 +1,16 @@
 # MIDI starter (experimental)
 
-**Status: works from RAM on a camera with a Mac (2026-12-10): it enumerated as a MIDI
-device, stayed put, took OpenPole over CoreMIDI and started it, and OpenPole streamed as
-it does after a normal load. The Android app's 0xA0 load works into it too. The tools to
-write it and take it off again are written and pass on the bench, but have not been run.
-Not yet tried: an iPhone or iPad, and the EEPROM itself. Do not write it to a camera's
-EEPROM yet.** (The first version failed: macOS sends every new MIDI device an empty SysEx,
-which it took for its go message. See "On the camera".)
+**Status: blocked on the one camera tried. The starter works from RAM on a Mac
+(2026-12-10): it enumerated as a MIDI device, stayed put, took OpenPole over CoreMIDI and
+started it, OpenPole streamed as after a normal load, and the Android app's 0xA0 load
+works into it too. But it has to be stored in the boot EEPROM to be of use to an iPhone,
+and that camera's EEPROM did not store the write: it acknowledged the bytes and kept its
+old contents, most likely because it is write-protected on the board (not confirmed; see
+"Writing it to the camera"). If so, the starter cannot go on such a camera over USB, and
+an iPhone has no other way to load OpenPole. It would only work on a camera whose board
+is changed so the EEPROM takes writes, or on units without the protection, if there are
+any (only one has been tried).** (The first version failed: macOS sends every new MIDI
+device an empty SysEx, which it took for its go message. See "On the camera".)
 
 Apps on iPhone and iPad cannot send USB control requests to an arbitrary device, so
 they cannot load firmware into the PoleMaster the way the Android app and QHY's
@@ -181,7 +185,7 @@ gives 0x06, and the starter relies on that.
   back until a long unplug, the same as OpenPole and QHY's firmware after short unplugs
   (hw/INCIDENT-2026-12-09.md). A stock camera, with nothing loaded, survives them.
 
-## Writing it to the camera, and taking it off (not yet run)
+## Writing it to the camera, and taking it off
 
 `hw/eeprom_write.py` writes a whole image, and `make helper` builds the firmware it uses:
 
@@ -213,6 +217,19 @@ A stop anywhere leaves the old contents, the new ones, or a C0 header with the c
 own USB ID. The same command run again finishes the job, because the plan is made from a
 fresh read each time. Only an interrupted write of byte 0 itself can leave a value that is
 neither C0 nor C2; the chip then boots as 04B4:8613 and the tool works from there.
+
+On the camera (2026-12-10, 14:43-14:44, notes in hw/INCIDENT-2026-12-10.md): after a 37 s
+unplug, `read` loaded the helper into the stock loader; it came up as above, and two reads
+agreed with the full backup byte for byte. `plan` gave 7 steps (222 bytes, byte 0 last,
+nothing at 0x10-0x27 or 0xFF). `write` stopped at its first step: it wrote `e7 3e` at
+0x09 and read back `00 00`. The helper did not stall, so the chip acknowledged its address,
+the word address, both data bytes and the write-cycle poll, and still kept its old contents.
+Full reads before and after were both identical to the backup. That is what a 24Cxx-type
+EEPROM does with its write-protect pin held high. The part and its WP wiring have not been
+looked at, so this is the likely cause, not a confirmed one.
+
+Lesson: whether an EEPROM takes writes can be checked in a minute (one byte in unused
+space, read back, put back) and should have been checked before the starter was built.
 
 It refuses an image that would change the USB ID (bytes 1-6) or the camera's own bytes at
 0x10-0x27 (so another camera's backup is refused), whose byte 0 is not C0 or C2, whose
@@ -253,7 +270,7 @@ and paced mode matches the starter. Small packets cost it about twice the starte
 5. The same from an iPhone or iPad test app.
 6. Done: short unplugs (above, Known limits). Not fixable in the starter; the app tells
    the user to unplug for 30 s if the camera does not appear.
-7. Only after those, and with the owner's go-ahead: write the image to the EEPROM with
-   `hw/eeprom_write.py` (above), which writes and reads back everything else first and
-   changes byte 0 from C0 to C2 last, so a failed write leaves a camera that still boots
-   as stock. The same tool takes it off again from the running starter.
+7. Done, refused (2026-12-10, with the owner's go-ahead): `hw/eeprom_write.py` (above)
+   stopped at its first bytes, which the chip did not store. Nothing on it changed.
+8. To settle the cause: open the camera and identify the EEPROM and where its WP pin
+   goes. Trying another unit would show whether all PoleMasters are the same.

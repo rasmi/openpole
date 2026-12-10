@@ -7,6 +7,11 @@ data in either direction (`ICCameraDevice.requestSendPTPCommand`). So the plan f
 an OpenPole mode that shows up as a PTP camera, loaded through the MIDI starter
 (starter/README.md).
 
+That plan is blocked for now: the one camera tried did not store the starter in its boot
+EEPROM (2026-12-10, most likely write-protected on the board), and without the starter an
+iPhone or iPad has no way to load OpenPole. An M-series iPad could instead load and read
+the camera itself through a DriverKit USB driver, which needs no PTP mode.
+
 `ptptest.c` checks that plan before OpenPole changes: a small firmware that enumerates as
 a PTP camera and sends frame-sized data on request, with no sensor involved. macOS uses the
 same ImageCaptureCore as iOS, so it can be tried from a Mac first, loaded the usual way

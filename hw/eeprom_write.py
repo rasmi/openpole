@@ -6,8 +6,10 @@
 
 IMAGE is a file of at most 256 bytes; EEPROM bytes past its end are kept. It is either the
 MIDI starter's image for this camera (`starter/mkc2.py --eeprom BACKUP -o IMAGE`) or this
-camera's own full backup, to put it back to stock. Not yet run on a camera: writing needs
-the owner's go-ahead (starter/README.md).
+camera's own full backup, to put it back to stock. Writing needs the owner's go-ahead.
+Run once on a camera (2026-12-10): it stopped at the first bytes, which the chip
+acknowledged but did not store, most likely because it is write-protected; nothing changed
+(starter/README.md, hw/INCIDENT-2026-12-10.md).
 
 The order (plan()):
 
