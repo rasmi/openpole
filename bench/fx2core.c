@@ -116,6 +116,9 @@
 #define A_HALT 0x40
 #define A_EP2 0x80
 #define A_EP2OUT 0x200
+#define A_EP6IN 0x400
+#define X_EP6CFG 0xE614
+#define X_EP6BCL 0xE699
 
 static uint8_t cyc_tab[256];
 static uint8_t len_tab[256];
@@ -562,6 +565,12 @@ static void xwrite(fx2_t *m, uint16_t a, uint8_t v) {
         if (e) { e->a = n; for (int i = 0; i < 16; i++) e->data[i] = m->x[0xF000 + i]; }
         return;
     }
+    case X_EP6BCL:
+        /* EP6 as a CPU-committed IN endpoint (AUTOIN=0): the host takes each packet at once,
+         * so EP6 never reads full. Python copies the packet from EP6FIFOBUF (0xF800). */
+        m->x[a] = v;
+        if ((m->x[X_EP6CFG] & 0xC0) == 0xC0) attn(m, A_EP6IN, a);
+        return;
     case X_SUDPTRL: m->x[a] = v & 0xFE; attn(m, A_SUDPTR, a); return;   /* bit 0 reads 0: word-aligned only (TRM 15) */
     case X_USBCS: m->x[a] = (m->x[a] & 0x80) | (v & 0x0F); attn(m, A_USBCS, a); return;
     case X_USBFRAMEH: case X_USBFRAMEL: case X_MICROFRAME: case X_INT2IVEC: case X_INT4IVEC: case X_REVID: return;

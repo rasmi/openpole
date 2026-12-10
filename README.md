@@ -35,6 +35,7 @@ it is never flashed.
 | `tests/` | The conformance suite: pytest tests that talk to a firmware image over the emulated USB bus and check what comes out on USB, I2C and the chip's pins. |
 | `data/init_sequence.csv` | The sensor setup sequence (every step of D1 A0). |
 | `starter/` | Experimental: a 256-byte boot-EEPROM program that lets a phone without raw USB access (iPhone, iPad) load the firmware as MIDI. Works from RAM on a Mac; not yet tried on an iPhone or iPad, or written to an EEPROM. See `starter/README.md`. |
+| `ptp/` | Experimental, RAM only: a test firmware that shows up as a PTP still-image camera, to check that iPhone and iPad apps could read frames through Apple's ImageCaptureCore. See `ptp/README.md`. |
 
 ## Running the suite
 

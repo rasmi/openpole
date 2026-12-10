@@ -85,6 +85,18 @@ $(BUILD)/starter.ihx: starter/starter.asm
 	sdas8051 -plosgff $(BUILD)/starter.rel $<
 	sdld -i $@ $(BUILD)/starter.rel
 
+# A RAM-only test firmware that shows up as a PTP still-image camera (ptp/README.md):
+# hw/ptp_try.py loads it.
+ptptest: $(BUILD)/ptptest.hex
+
+PTP_CFLAGS := $(subst --code-size 0x3e00 --xram-loc 0x3e00 --xram-size 0x200,--code-size 0x3000 --xram-loc 0x3000 --xram-size 0x1000,$(CFLAGS))
+
+$(BUILD)/ptptest.hex: ptp/ptptest.c $(LIBFILES) $(BUILD)/usbid
+	@mkdir -p $(BUILD)/ptptest
+	sdcc $(PTP_CFLAGS) -DUSB_VID=$(USB_VID) -DUSB_PID=$(USB_PID) -c -o $(BUILD)/ptptest/ptptest.rel $<
+	sdcc $(PTP_CFLAGS) -o $(BUILD)/ptptest/ptptest.ihx $(BUILD)/ptptest/ptptest.rel $(LIBFILES)
+	cp $(BUILD)/ptptest/ptptest.ihx $@
+
 # Its diagnostic version, for RAM only (starter/diag.c): hw/starter_try.py diag loads it.
 starter-diag: $(BUILD)/starter-diag.ihx
 
@@ -95,10 +107,10 @@ $(BUILD)/starter-diag.ihx: starter/diag.c
 		-o $(BUILD)/diag/starter-diag.ihx $<
 	cp $(BUILD)/diag/starter-diag.ihx $@
 
-test: $(BUILD)/openpole.hex $(BUILD)/starter.ihx $(BUILD)/starter-diag.ihx
+test: $(BUILD)/openpole.hex $(BUILD)/starter.ihx $(BUILD)/starter-diag.ihx $(BUILD)/ptptest.hex
 	python3 -m pytest tests --firmware $(BUILD)/openpole.hex
 
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all debug starter starter-diag test clean FORCE
+.PHONY: all debug starter starter-diag ptptest test clean FORCE

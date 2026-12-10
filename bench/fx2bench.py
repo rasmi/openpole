@@ -39,6 +39,7 @@ A_EP0BCL, A_EP0CS, A_SUDPTR, A_EP1INBC, A_EP1OUTBC, A_USBCS, A_HALT, A_EP2 = \
     0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80
 A_HSNAK = 0x100
 A_EP2OUT = 0x200
+A_EP6IN = 0x400
 
 
 class Event(ctypes.Structure):
@@ -398,6 +399,7 @@ class Bench:
         self.uart = bytearray()
         self.ep1_in_queue: list[bytes] = []
         self.ep2_out_queue: list[bytes] = []   # host packets in CPU-owned EP2 buffers behind the current one
+        self.ep6_in: list[bytes] = []          # packets the firmware committed to EP6 IN, in order
         self.ep1in_snapshot: Optional[bytes] = None
         self.usb_connected = True         # enumerated as the bare FX2 loader
         self.renum = False
@@ -607,6 +609,9 @@ class Bench:
                 self._reconnect_at = self.L.fx2_wall(self.m) + 2 * 48_000
         if reason & A_EP2OUT:
             self._ep2_out_released()
+        if reason & A_EP6IN:
+            n = ((self.x[0xE698] & 7) << 8) | self.x[0xE699]
+            self.ep6_in.append(bytes(self.x[0xF800:0xF800 + n]))
         if reason & A_EP1INBC:
             n = self.x[0xE68F]
             self.ep1in_snapshot = bytes(self.x[0xE7C0 + i] for i in range(min(n, 64)))
