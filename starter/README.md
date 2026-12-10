@@ -1,7 +1,8 @@
 # MIDI starter (experimental)
 
-**Status: checked on the emulator only. It has not run on a camera. Do not write it
-to a camera's EEPROM.**
+**Status: it does not work on a camera yet. From RAM on a Mac it enumerates as a MIDI
+device, but it restarts itself and OpenPole never starts (see "On the camera" below). Do
+not write it to a camera's EEPROM.**
 
 Apps on iPhone and iPad cannot send USB control requests to an arbitrary device, so
 they cannot load firmware into the PoleMaster the way the Android app and QHY's
@@ -106,18 +107,51 @@ gives 0x06, and the starter relies on that.
   delay asks for 3. USBIRQ does not depend on EP2, so this is harmless; there is no spare
   byte for a `nop`.
 
+## On the camera (2026-12-10, from RAM, nothing written)
+
+- The EEPROM is a 256-byte part (a read from 0xF0 wraps to 0x00 after 0xFF; the upper
+  half does not repeat the lower). It holds QHY's C0 header, the model bytes and GUID at
+  0x10-0x27, zeros to 0x3F and 0xFF after. Two full read-only reads agreed; the copy is
+  `hw/recordings/eeprom_full_20261210-115820.bin` on the Mac that read it.
+- `starter_try.py load` (the starter behind the shim): macOS took it as a class-compliant
+  USB MIDI device at high speed (AC and MS interfaces bound, a CoreMIDI destination
+  appeared). But it disconnected and reconnected about every 316 ms from the start, with
+  no MIDI sent, 28 times, then stayed. In RAM that means the starter took something on
+  EP2 for its go message and jumped to 0x0000 (the shim). Sending OpenPole over CoreMIDI
+  then failed the same way: it dropped off near the end of the data and kept restarting,
+  and OpenPole never came up.
+- Likely causes, none confirmed: something on the Mac sends MIDI to every new destination
+  (clock, active sensing), or CoreMIDI repackages messages (it can wrap channel messages
+  in SysEx code-index packets), and the starter starts on any event that is not a
+  channel-1 pitch bend. Or the EP2 buffers are not in the state the TRM describes when it
+  looks at them. The diagnostic below tells these apart.
+
+## The diagnostic (diag.c, RAM only)
+
+`make starter-diag` builds `build/starter-diag.ihx`, and `python hw/starter_try.py diag`
+loads it into a stock camera with 0xA0 and runs it. It enumerates exactly as the starter
+does (same descriptors and answers; a bench test checks they match) but never starts
+anything. It records the EP2 state at power-on and around the two SKIP writes, every
+SETUP, bus reset and suspend, and every USB-MIDI event, keeps the decoded bytes, and
+answers vendor request 0xDA (read RAM, 64 bytes at a time) and 0xDB (mark a phase: clear
+the record, choose byte or counter mode, re-arm EP2 or reconnect as the starter does).
+The script never sends 0xA0 to it. Its phases are listed in `hw/starter_try.py`; the
+full record goes to `hw/recordings/diag_<time>.json`. Its fast path is assembly: at 48
+MHz it takes a 512-byte packet in about 7 us an event (the starter about 9.5 at 12 MHz),
+and paced mode matches the starter. Small packets cost it about twice the starter's time.
+`tests/test_starter_diag.py` runs all of it, including the host's phases, on the bench.
+
 ## Next steps (need the camera)
 
-1. Read the whole EEPROM read-only and keep the copy: it is the way back to stock, and
-   it shows the part's size.
-2. Run the starter from RAM on a Mac, with no EEPROM write: `python hw/starter_try.py all`.
-   It loads the starter with 0xA0 behind a small shim that sets RENUM and reconnects (a
-   C2 boot sets RENUM itself; `mkc2.py --ram-hex`, checked on the bench too), checks
-   that macOS shows a MIDI destination, sends OpenPole through CoreMIDI, checks RAM, starts
-   it, and then backs up the EEPROM.
-3. The same from an iPhone or iPad test app.
-4. Test short unplugs (about 3 s) with the starter running from RAM: the camera must still
+1. Done: the full EEPROM backup (above).
+2. Done, failed: the starter from RAM on a Mac (above).
+3. Run the diagnostic: `python hw/starter_try.py diag` on a camera unplugged for 30 s or
+   more. Then change the starter's protocol to what it shows: take only exact channel-1
+   pitch bends, start only on a specific message, check the data before starting, and
+   retest from RAM.
+4. The same from an iPhone or iPad test app.
+5. Test short unplugs (about 3 s) with the starter running from RAM: the camera must still
    come back.
-5. Only after those, and with the owner's go-ahead: write the image to the EEPROM. Write
+6. Only after those, and with the owner's go-ahead: write the image to the EEPROM. Write
    and read back everything else first, and change byte 0 from C0 to C2 last, so a failed
    write leaves a camera that still boots as stock.
