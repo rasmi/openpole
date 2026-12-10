@@ -189,3 +189,15 @@ def test_log(host):
     assert kinds[0] == (4, 1)                                           # SET_CONFIGURATION 1
     assert kinds[-4:] == [(1, 0x1001), (1, 0x1002), (2, 0x67), (1, 0x9002)]
     assert struct.unpack_from("<I", entries[-1], 3)[0] == host.tid       # transaction ID
+
+
+def test_every_set_configuration_resets_and_arms_ep2(host):
+    """On the camera, EP2 armed only before re-enumerating NAKed every packet from the Mac
+    (2026-12-10). The firmware now resets the bulk FIFOs and arms EP2 OUT with OUTPKTEND
+    SKIP at every SET_CONFIGURATION, which follows every bus reset."""
+    host.b.bus_reset()
+    host.b.enumerate()
+    assert host.b.L.fx2_get(host.b.m, 22) == 2          # both EP2 OUT buffers armed
+    assert host.b.L.fx2_get(host.b.m, 23) == 0          # no SKIP without a buffer
+    assert [v for _, v in host.b.fiforeset_log[-4:]] == [0x80, 0x82, 0x86, 0x00]
+    assert host.run(P.OP["GetDeviceInfo"])[1] == 0x2001

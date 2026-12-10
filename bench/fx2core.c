@@ -119,6 +119,7 @@
 #define A_EP6IN 0x400
 #define X_EP6CFG 0xE614
 #define X_EP6BCL 0xE699
+#define X_OUTPKTEND 0xE649
 
 static uint8_t cyc_tab[256];
 static uint8_t len_tab[256];
@@ -401,6 +402,13 @@ static void aptr_inc(fx2_t *m, int n) {
 /* EP2 configured as a valid OUT endpoint while the OUT model is on */
 static int ep2_out(fx2_t *m) { return m->ep2out_model && (m->x[X_EP2CFG] & 0xC0) == 0x80; }
 static int ep2_nbuf(fx2_t *m) { int b = m->x[X_EP2CFG] & 3; return b == 0 ? 4 : b == 3 ? 3 : 2; }
+/* A SKIP (EP2BCL or OUTPKTEND): the CPU gives a buffer to the host. A buffer holding a
+ * packet goes first; otherwise an empty one the CPU holds after FIFORESET is armed. */
+static void ep2out_skip(fx2_t *m) {
+    if (m->ep2out_cpu > 0) { m->ep2out_cpu--; m->ep2out_armed++; }
+    else if (m->ep2out_idle > 0) { m->ep2out_idle--; m->ep2out_armed++; }
+    else m->ep2out_bad_skips++;
+}
 
 static uint8_t sfr_read(fx2_t *m, uint8_t a) {
     switch (a) {
@@ -509,7 +517,17 @@ static void xwrite(fx2_t *m, uint16_t a, uint8_t v) {
         m->x[a] = v;
         if (v & 0x80) m->fifo_naked = 1; else m->fifo_naked = 0;
         if ((v & 0x0F) == 2) m->fifo_pending = 0;
+        if ((v & 0x0F) == 2 && ep2_out(m)) {
+            /* EP2 OUT reset: every buffer empty and the CPU's, none armed (with
+             * REVCTL.DYN_OUT=1 the firmware arms them with OUTPKTEND SKIP) */
+            m->ep2out_cpu = 0; m->ep2out_armed = 0; m->ep2out_idle = ep2_nbuf(m);
+        }
         fx2_event *e = ev_push(m, EV_FIFORESET); if (e) e->a = v;
+        return;
+    }
+    case X_OUTPKTEND: {
+        m->x[a] = v;
+        if ((v & 0x0F) == 2 && (v & 0x80) && ep2_out(m)) { ep2out_skip(m); attn(m, A_EP2OUT, a); }
         return;
     }
     case X_INPKTEND: {
@@ -555,8 +573,7 @@ static void xwrite(fx2_t *m, uint16_t a, uint8_t v) {
             /* OUT: SKIP (bit 7) gives the CPU's current buffer back to the host. With AUTOOUT=0
              * a write with SKIP=0 would commit it to the slave FIFO instead (TRM 8.6.2.3); the
              * model does not tell the two apart, so firmware under test should write SKIP. */
-            if (m->ep2out_cpu > 0) { m->ep2out_cpu--; m->ep2out_armed++; }
-            else m->ep2out_bad_skips++;
+            ep2out_skip(m);
             attn(m, A_EP2OUT, a);
             return;
         }
@@ -1013,6 +1030,7 @@ int fx2_get(fx2_t *m, int what) {
     case 21: return m->ep2out_cpu;
     case 22: return m->ep2out_armed;
     case 23: return m->ep2out_bad_skips;
+    case 24: return m->ep2out_idle;
     }
     return -1;
 }
@@ -1037,7 +1055,8 @@ void fx2_setv(fx2_t *m, int what, int v) {
         m->cpu_reset = v; break;
     case 20:
         /* turn the EP2 OUT model on in its power-on state: every buffer is the CPU's */
-        m->ep2out_model = v; m->ep2out_cpu = v ? ep2_nbuf(m) : 0; m->ep2out_armed = 0; break;
+        m->ep2out_model = v; m->ep2out_cpu = v ? ep2_nbuf(m) : 0; m->ep2out_armed = 0;
+        m->ep2out_idle = 0; break;
     case 21: m->ep2out_cpu = v; break;
     case 22: m->ep2out_armed = v; break;
     }

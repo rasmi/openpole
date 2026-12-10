@@ -129,6 +129,7 @@ typedef struct {
     int ep2out_cpu;           /* buffers holding a packet for the CPU */
     int ep2out_armed;         /* buffers armed for the host */
     int ep2out_bad_skips;     /* EP2BCL writes with no buffer to hand back */
+    int ep2out_idle;          /* empty buffers the CPU holds, not armed (after FIFORESET) */
 
     /* event ring */
     fx2_event ev[EVQ];

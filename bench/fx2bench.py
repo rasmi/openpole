@@ -559,6 +559,8 @@ class Bench:
             self.inpktend_log.append((t, e.a))
         elif k == EV_FIFORESET:
             self.fiforeset_log.append((t, e.a))
+            if e.a & 0x0F == 2:
+                self.ep2_out_queue.clear()        # packets in EP2 OUT buffers are dropped
         elif k == EV_IFCONFIG:
             self.ifconfig_log.append((t, e.a))
 

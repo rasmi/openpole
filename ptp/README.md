@@ -53,6 +53,16 @@ What it should answer: whether ImageCaptureCore accepts this camera (session, ve
 operations), whether frames arrive intact, how long one takes, and what macOS sends a
 camera with no storage on its own.
 
+## On the camera
+
+- 2026-12-10, first version: macOS took it as a camera at once (ptpcamerad claimed the
+  interface; the Claude app had to be allowed to access removable volumes first), but EP2
+  OUT NAKed every packet, so the first command (OpenSession) timed out after 60 s and the
+  camera never reached ImageCaptureCore's clients. It had armed EP2 only before
+  re-enumerating, with EP2BCL SKIP writes, under REVCTL ENH_PKT|DYN_OUT. It now resets the
+  bulk FIFOs and arms EP2 with OUTPKTEND SKIP at start-up and at every SET_CONFIGURATION.
+  Notes: hw/INCIDENT-2026-12-10.md.
+
 ## Known limits
 
 - High speed only (512-byte bulk endpoints).

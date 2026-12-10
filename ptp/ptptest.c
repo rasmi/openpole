@@ -196,6 +196,8 @@ static void log_event(uint8_t kind, uint16_t code, uint32_t arg) __reentrant __c
 
 /* --- USB callbacks (SETUP interrupt) ------------------------------------------------ */
 
+static void reset_endpoints(void);
+
 #pragma nooverlay
 bool handle_usb_set_configuration(uint8_t config_value) {
   if(config_value > 1)
@@ -203,6 +205,8 @@ bool handle_usb_set_configuration(uint8_t config_value) {
   usb_config_value = config_value;
   usb_reset_data_toggles(&usb_descriptor_set, 0xff, 0xff);
   session = 0;
+  discard = 0;
+  reset_endpoints();
   log_event(4, config_value, 0);
   return true;
 }
@@ -434,6 +438,26 @@ static void handle_command(void) {
   }
 }
 
+/* Reset both bulk endpoints and arm EP2 OUT's two buffers for the host. With
+ * REVCTL.DYN_OUT=1 nothing arms them on its own: OUTPKTEND with SKIP does.
+ * Run at start-up and again at every SET_CONFIGURATION, which follows every bus reset.
+ * The first version armed them only before re-enumerating, with EP2BCL writes; on the
+ * camera (2026-12-10) EP2 then NAKed every packet from the Mac. */
+static void reset_endpoints(void) {
+  FIFORESET = _NAKALL;
+  SYNCDELAY;
+  FIFORESET = _NAKALL|2;
+  SYNCDELAY;
+  OUTPKTEND = _SKIP|2;
+  SYNCDELAY;
+  OUTPKTEND = _SKIP|2;
+  SYNCDELAY;
+  FIFORESET = _NAKALL|6;
+  SYNCDELAY;
+  FIFORESET = 0;
+  SYNCDELAY;
+}
+
 /* One packet from EP2 OUT. */
 static void take_packet(void) {
   uint16_t n = ((uint16_t)EP2BCH << 8) | EP2BCL;
@@ -443,7 +467,7 @@ static void take_packet(void) {
   if(discard) {
     discard = discard > n ? discard - n : 0;
     SYNCDELAY;
-    EP2BCL = _SKIP;
+    OUTPKTEND = _SKIP|2;
     SYNCDELAY;
     return;
   } else {
@@ -453,7 +477,7 @@ static void take_packet(void) {
       cmd[i] = 0;
   }
   SYNCDELAY;
-  EP2BCL = _SKIP;                     /* give the buffer back to the host */
+  OUTPKTEND = _SKIP|2;                /* give the buffer back to the host */
   SYNCDELAY;
   if(n < 12)
     return;                           /* a runt */
@@ -489,16 +513,7 @@ int main(void) {
   SYNCDELAY;
   EP6FIFOCFG = 0;                     /* CPU access, no AUTOIN */
   SYNCDELAY;
-  FIFORESET = _NAKALL|2;
-  SYNCDELAY;
-  FIFORESET = _NAKALL|6;
-  SYNCDELAY;
-  FIFORESET = 0;
-  SYNCDELAY;
-  EP2BCL = _SKIP;                     /* arm both EP2 OUT buffers */
-  SYNCDELAY;
-  EP2BCL = _SKIP;
-  SYNCDELAY;
+  reset_endpoints();
 
   session = 0;
   discard = 0;
