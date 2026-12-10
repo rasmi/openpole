@@ -1,9 +1,9 @@
 # MIDI starter (experimental)
 
 **Status: works from RAM on a camera with a Mac (2026-12-10): it enumerated as a MIDI
-device, stayed put, took OpenPole over CoreMIDI and started it. Not yet tried: an iPhone
-or iPad, short unplugs, and the EEPROM itself. Do not write it to a camera's EEPROM
-yet.** (The first version failed: macOS sends every new MIDI device an empty SysEx,
+device, stayed put, took OpenPole over CoreMIDI and started it, and OpenPole streamed as
+it does after a normal load. Not yet tried: an iPhone or iPad, and the EEPROM itself. Do
+not write it to a camera's EEPROM yet.** (The first version failed: macOS sends every new MIDI device an empty SysEx,
 which it took for its go message. See "On the camera".)
 
 Apps on iPhone and iPad cannot send USB control requests to an arbitrary device, so
@@ -162,6 +162,11 @@ gives 0x06, and the starter relies on that.
   messages in 0.37 s from the Mac, go `EF 0E 01`; OpenPole came up as 1209:0001 0.34 s
   later at high speed, and its D2 read the EEPROM's model bytes and GUID as in the
   backup.
+- Streaming after a MIDI load (13:53, from RAM): the same load and send, then the app's
+  sequence (A0 0, then A6 00) for 5 s. 38 of 38 frames complete at 1280 x 960, one every
+  129.4 ms, first marker 78 ms after A6, no USB errors. OpenPole loaded with 0xA0 on Dec 8
+  gave 37 of 37 at 129.4 ms, first marker 82 ms. Pixel statistics matched within 1%.
+  Notes: hw/INCIDENT-2026-12-10.md on main.
 - The same version from RAM, then a short unplug (about 3 s): the camera did not come
   back until a long unplug, the same as OpenPole and QHY's firmware after short unplugs
   (hw/INCIDENT-2026-12-09.md). A stock camera, with nothing loaded, survives them.
