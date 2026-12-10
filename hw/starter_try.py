@@ -2,6 +2,8 @@
 
     python hw/starter_try.py all        # everything below, in order
     python hw/starter_try.py load       # starter into RAM with 0xA0; it comes back as MIDI
+    python hw/starter_try.py load --park    # the same with PARK = 1 (starter.asm): see below
+    python hw/starter_try.py check      # what the camera is now: ID, interface classes, ports
     python hw/starter_try.py send       # OpenPole over CoreMIDI, then the go message
     python hw/starter_try.py eeprom     # full EEPROM backup and size check, through OpenPole
     python hw/starter_try.py watch -s 120   # print USB ID changes (for unplug tests)
@@ -24,12 +26,19 @@ and every USB-MIDI event that arrives, and this script reads that back with vend
     reconnect       disconnect, reconnect and re-arm, as the starter's go does in RAM
 
 It needs a stock camera (unplugged for 30 s or more, back as 1618:0940), and leaves the
-diagnostic running: unplug for 30 s or more afterwards. Its full record goes to
+diagnostic running: unplug for 30 s or more afterwards.
+
+`load --park` loads build/starter-park.ihx (`make starter-park`): on a USB suspend after
+enumeration, which is also what a pulled cable looks like, it hands USB back to the chip
+(RENUM = 0). The test is one short unplug (about 3 s) with `watch` running: a camera that
+comes back as 1618:0940 with vendor-class (255) interfaces (`check`) is stock again; one
+that does not come back, or comes back as anything else, is stuck as before and needs a
+long unplug. Its full record goes to
 hw/recordings/diag_<time>.json; the summary is printed.
 
 Needs what pmhw needs, plus python-rtmidi for CoreMIDI (`pip install python-rtmidi`),
-build/openpole.hex, build/starter.ihx and build/starter-diag.ihx (`make`, `make starter`,
-`make starter-diag`). Each step prints JSON and appends it to hw/recordings/results.jsonl.
+build/openpole.hex, build/starter.ihx, build/starter-park.ihx and build/starter-diag.ihx
+(`make`, `make starter`, `make starter-park`, `make starter-diag`). Each step prints JSON and appends it to hw/recordings/results.jsonl.
 """
 from __future__ import annotations
 
@@ -53,6 +62,7 @@ OUT = HERE / "recordings"
 OUT.mkdir(exist_ok=True)
 FIRMWARE = ROOT / "build" / "openpole.hex"
 STARTER = ROOT / "build" / "starter.ihx"
+STARTER_PARK = ROOT / "build" / "starter-park.ihx"
 DIAG = ROOT / "build" / "starter-diag.ihx"
 
 
@@ -103,7 +113,7 @@ def bare_loader() -> bool:
     return bool(classes) and all(c == 255 for c in classes)
 
 
-def step_load() -> dict:
+def step_load(park: bool = False) -> dict:
     ids = P.list_ids()
     if P.STOCK not in ids or not bare_loader():
         emit("load", {"ok": False, "ids": [f"{v:04x}:{p:04x}" for v, p in ids],
@@ -112,7 +122,7 @@ def step_load() -> dict:
         raise SystemExit(1)
     before = midi_ports()
     hexfile = OUT / "starter-ram.hex"
-    hexfile.write_text(mkc2.to_ihx(mkc2.ram_image(STARTER.read_text())))
+    hexfile.write_text(mkc2.to_ihx(mkc2.ram_image((STARTER_PARK if park else STARTER).read_text())))
     r = P.load_firmware(hexfile, loader=P.STOCK)
     gone = P.wait_gone(P.STOCK, 3)
     back = P.wait_for([P.STOCK], 10)
@@ -124,7 +134,7 @@ def step_load() -> dict:
             break
         time.sleep(0.5)
     new = sorted(set(ports) - set(before))
-    res = {"ok": bool(back) and bool(new), "load": r, "left_bus_after_s": gone,
+    res = {"ok": bool(back) and bool(new), "park": park, "load": r, "left_bus_after_s": gone,
            "back_as_1618_0940": back, "midi_ports_before": before, "new_midi_ports": new,
            "macos_usb_view": usb_view()}
     emit("load", res)
@@ -209,21 +219,39 @@ def step_eeprom() -> dict:
 
 
 def step_watch(seconds: float):
-    """Print every change in the camera's USB ID, with times, for `seconds`."""
+    """Print every change in the camera's USB ID, with times, for `seconds`; for 1618:0940
+    also its interface classes (255: the chip's own loader, 1: the starter)."""
     last = None
     t0 = time.monotonic()
     seen = []
     while time.monotonic() - t0 < seconds:
-        with P.usb1.USBContext() as c:          # fresh each time: macOS caches the list
-            ids = sorted(f"{d.getVendorID():04x}:{d.getProductID():04x}"
-                         for d in c.getDeviceIterator(skip_on_error=True)
-                         if d.getVendorID() in (0x1618, 0x1718, 0x1209, 0x04B4))
+        try:
+            with P.usb1.USBContext() as c:      # fresh each time: macOS caches the list
+                ids = sorted(f"{d.getVendorID():04x}:{d.getProductID():04x}"
+                             for d in c.getDeviceIterator(skip_on_error=True)
+                             if d.getVendorID() in (0x1618, 0x1718, 0x1209, 0x04B4))
+            if "1618:0940" in ids:
+                ids.append(f"classes {camera_interface_classes()}")
+        except Exception as e:  # noqa: BLE001
+            ids = [f"error: {e!r}"]
         if ids != last:
             seen.append((round(time.monotonic() - t0, 2), ids))
             print(f"{time.strftime('%H:%M:%S')} +{seen[-1][0]:7.2f} s  {ids or 'nothing'}", flush=True)
             last = ids
         time.sleep(0.1)
     emit("watch", {"changes": seen})
+
+
+def step_check() -> dict:
+    """What the camera is right now. stock: the chip's own loader, ready for 0xA0."""
+    classes = camera_interface_classes()
+    res = {"ids": [f"{v:04x}:{p:04x}" for v, p in P.list_ids()],
+           "interface_classes": classes,
+           "stock": bool(classes) and all(c == 255 for c in classes),
+           "starter": bool(classes) and all(c == 1 for c in classes),
+           "midi_ports": midi_ports(), "macos_usb_view": usb_view()}
+    emit("check", res)
+    return res
 
 
 # --- the diagnostic starter -------------------------------------------------------------
@@ -405,7 +433,9 @@ def step_diag(port: str | None, phases: list[str], idle_s: float) -> dict:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("step", choices=["all", "load", "send", "eeprom", "watch", "diag"])
+    ap.add_argument("step", choices=["all", "load", "send", "eeprom", "watch", "check", "diag"])
+    ap.add_argument("--park", action="store_true",
+                    help="load: the PARK = 1 starter (build/starter-park.ihx)")
     ap.add_argument("--port", help="CoreMIDI destination name for 'send' and 'diag'")
     ap.add_argument("-s", "--seconds", type=float, default=60)
     ap.add_argument("--phases", default=",".join(D.PHASES),
@@ -413,7 +443,7 @@ def main():
     ap.add_argument("--idle", type=float, default=20, help="diag: seconds of the idle phase")
     a = ap.parse_args()
     if a.step in ("load", "all"):
-        r = step_load()
+        r = step_load(a.park)
         if not r["ok"] and a.step == "all":
             raise SystemExit(1)
     if a.step in ("send", "all"):
@@ -422,6 +452,8 @@ def main():
         step_eeprom()
     if a.step == "watch":
         step_watch(a.seconds)
+    if a.step == "check":
+        step_check()
     if a.step == "diag":
         step_diag(a.port, [p for p in a.phases.split(",") if p], a.idle)
 

@@ -85,6 +85,17 @@ $(BUILD)/starter.ihx: starter/starter.asm
 	sdas8051 -plosgff $(BUILD)/starter.rel $<
 	sdld -i $@ $(BUILD)/starter.rel
 
+# Its PARK = 1 version (starter/starter.asm), for trying from RAM only:
+# hw/starter_try.py load --park loads it.
+starter-park: $(BUILD)/starter-park.ihx
+
+$(BUILD)/starter-park.ihx: starter/starter.asm
+	@mkdir -p $(BUILD)/park
+	sed 's/^PARK = 0 /PARK = 1 /' $< > $(BUILD)/park/starter-park.asm
+	grep -q '^PARK = 1 ' $(BUILD)/park/starter-park.asm
+	sdas8051 -plosgff $(BUILD)/park/starter-park.rel $(BUILD)/park/starter-park.asm
+	sdld -i $@ $(BUILD)/park/starter-park.rel
+
 # Its diagnostic version, for RAM only (starter/diag.c): hw/starter_try.py diag loads it.
 starter-diag: $(BUILD)/starter-diag.ihx
 
@@ -95,10 +106,10 @@ $(BUILD)/starter-diag.ihx: starter/diag.c
 		-o $(BUILD)/diag/starter-diag.ihx $<
 	cp $(BUILD)/diag/starter-diag.ihx $@
 
-test: $(BUILD)/openpole.hex $(BUILD)/starter.ihx $(BUILD)/starter-diag.ihx
+test: $(BUILD)/openpole.hex $(BUILD)/starter.ihx $(BUILD)/starter-park.ihx $(BUILD)/starter-diag.ihx
 	python3 -m pytest tests --firmware $(BUILD)/openpole.hex
 
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all debug starter starter-diag test clean FORCE
+.PHONY: all debug starter starter-park starter-diag test clean FORCE

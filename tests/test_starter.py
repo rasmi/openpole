@@ -33,20 +33,36 @@ STOCK = F.default_eeprom()          # QHY's header (C0, 1618:0940), model, GUID;
 MACOS_HELLO = bytes([0x06, 0xF0, 0xF7, 0x00])   # what macOS sends a new MIDI device (2026-12-10)
 
 
-@pytest.fixture(scope="session")
-def starter_ihx(tmp_path_factory):
+def assemble(tmp_path_factory, name: str, park: bool) -> str:
+    """starter/starter.asm assembled, with PARK = 1 if park (as the Makefile does it), or
+    build/<name>.ihx if it is newer than the source."""
     src = ROOT / "starter" / "starter.asm"
-    built = ROOT / "build" / "starter.ihx"
+    built = ROOT / "build" / (name + ".ihx")
     if built.exists() and built.stat().st_mtime >= src.stat().st_mtime:
         return built.read_text()
     if not (shutil.which("sdas8051") and shutil.which("sdld")):
-        pytest.skip("sdas8051/sdld (SDCC) not installed and build/starter.ihx not built")
-    d = tmp_path_factory.mktemp("starter")
-    subprocess.run(["sdas8051", "-plosgff", str(d / "starter.rel"), str(src)], check=True,
+        pytest.skip("sdas8051/sdld (SDCC) not installed and build/%s.ihx not built" % name)
+    text = src.read_text()
+    assert text.count("\nPARK = 0 ") == 1
+    if park:
+        text = text.replace("\nPARK = 0 ", "\nPARK = 1 ")
+    d = tmp_path_factory.mktemp(name)
+    (d / (name + ".asm")).write_text(text)
+    subprocess.run(["sdas8051", "-plosgff", str(d / (name + ".rel")), str(d / (name + ".asm"))],
+                   check=True, capture_output=True)
+    subprocess.run(["sdld", "-i", str(d / (name + ".ihx")), str(d / (name + ".rel"))], check=True,
                    capture_output=True)
-    subprocess.run(["sdld", "-i", str(d / "starter.ihx"), str(d / "starter.rel")], check=True,
-                   capture_output=True)
-    return (d / "starter.ihx").read_text()
+    return (d / (name + ".ihx")).read_text()
+
+
+@pytest.fixture(scope="session")
+def starter_ihx(tmp_path_factory):
+    return assemble(tmp_path_factory, "starter", park=False)
+
+
+@pytest.fixture(scope="session")
+def park_ihx(tmp_path_factory):
+    return assemble(tmp_path_factory, "starter-park", park=True)
 
 
 @pytest.fixture(scope="session")
@@ -321,20 +337,91 @@ def test_android_load_sequence_over_the_running_starter(image, firmware, profile
 
 # --- trying it on a camera without writing the EEPROM -------------------------------------
 
-def test_ram_run_brings_up_the_starter(starter_ihx, firmware, profile):
-    """mkc2 --ram-hex: a stock camera gets the starter by 0xA0 into RAM; on release the
-    shim sets RENUM and reconnects, and the starter then works as after a C2 boot."""
-    b = F.Bench(mkc2.ram_image(starter_ihx), eeprom=STOCK)
+def ram_run(ihx: str) -> tuple[F.Bench, dict]:
+    """What hw/starter_try.py load does: the starter by 0xA0 into a stock camera's RAM."""
+    b = F.Bench(mkc2.ram_image(ihx), eeprom=STOCK)
     for a in range(0xF000, 0xF400):
         b.x[a] = (a * 37) & 0xFF                  # undefined at power-on
     b.x[0xE690], b.x[0xE691] = 0x02, 0x00
     b.L.fx2_setv(b.m, 20, 1)                      # EP2 OUT, both buffers the CPU's
-    d = b.power_on()
+    return b, b.power_on()
+
+
+def test_ram_run_brings_up_the_starter(starter_ihx, firmware, profile):
+    """mkc2 --ram-hex: a stock camera gets the starter by 0xA0 into RAM; on release the
+    shim sets RENUM and reconnects, and the starter then works as after a C2 boot."""
+    b, d = ram_run(starter_ihx)
     assert struct.unpack_from("<HH", d["device"], 8) == (0x1618, 0x0940)
     assert [x[5:7] for x in descriptors(d["config"]) if x[1] == 4] == [b"\x01\x01", b"\x01\x03"]
     fw = firmware_bytes(firmware)
     send_midi(b, midi_stream(fw))
     assert bytes(b.x[a] for a in range(len(fw))) == fw
+    dc = b.disconnect_count
+    assert b.ep2_out(go_event(fw))
+    assert wait_renumerated(b, dc)
+    assert struct.unpack_from("<HH", b.descriptors["device"], 8) == (profile.vid, profile.pid)
+
+
+# --- PARK = 1: hand USB back to the chip on suspend (RAM only for now) --------------------
+
+def is_midi(d: dict) -> bool:
+    return [x[5:7] for x in descriptors(d["config"]) if x[1] == 4] == [b"\x01\x01", b"\x01\x03"]
+
+
+def load_over_0xa0(b: F.Bench, firmware) -> bool:
+    """A Mac or PoleFaster loading OpenPole into a stock camera: CPUCS=1, blocks, CPUCS=0."""
+    dc = b.disconnect_count
+    assert b.control(0x40, LOADER_REQUEST, CPUCS_ADDR, 0, b"\x01").ok
+    for addr, data in android_blocks(firmware):
+        assert b.control(0x40, LOADER_REQUEST, addr, 0, bytes(data)).ok
+    b.control(0x40, LOADER_REQUEST, CPUCS_ADDR, 0, b"\x00")
+    return wait_renumerated(b, dc)
+
+
+def test_the_eeprom_starter_does_not_park(starter_ihx):
+    """PARK is off in the EEPROM build: a suspend leaves it a MIDI device."""
+    b, d = ram_run(starter_ihx)
+    b.suspend()
+    assert b.renum and not b.oscillator_stopped
+    b.resume()
+    b.bus_reset()
+    assert is_midi(b.enumerate())
+
+
+def test_park_hands_usb_back_to_the_chip_on_suspend(park_ihx, firmware, profile):
+    """The bus goes quiet after high-speed enumeration (suspend, or a pulled cable): the
+    starter clears RENUM, so the chip's own USB device answers the next enumeration as on a
+    stock camera (vendor class, QHY's ID) and a host can load OpenPole with 0xA0."""
+    b, d = ram_run(park_ihx)
+    assert is_midi(d)
+    assert struct.unpack_from("<HH", d["device"], 8) == (0x1618, 0x0940)
+    b.suspend()
+    assert not b.renum, "RENUM still set 7 ms after the suspend interrupt"
+    assert not b.oscillator_stopped, "the chip's USB device needs the clock"
+    assert b.x[0xE680] & 0x0B == 0, "USBCS should be all clear: RENUM, DISCON, NOSYNSOF"
+    b.run_ms(50)
+    b.resume()
+    b.bus_reset()                                 # the cable back in
+    dev = b.enumerate()["device"]
+    assert struct.unpack_from("<HH", dev, 8) == (0x1618, 0x0940)
+    assert dev[4:7] == b"\xff\xff\xff", "not the chip's own (vendor class) device"
+    assert load_over_0xa0(b, firmware), "OpenPole did not come up after a 0xA0 load"
+    assert struct.unpack_from("<HH", b.descriptors["device"], 8) == (profile.vid, profile.pid)
+
+
+def test_park_ignores_a_suspend_before_high_speed_enumeration(park_ihx, firmware, profile):
+    """The bus is idle at power-on until the host resets it, so SUSP comes before the
+    high-speed handshake: the starter must clear it and stay, or it would park on it later."""
+    b, d = ram_run(park_ihx)
+    b.L.fx2_setv(b.m, 4, 0)                       # not (yet) high speed: HSM = 0
+    b.suspend()
+    assert b.renum, "parked on a suspend before high-speed enumeration"
+    b.resume()
+    b.L.fx2_setv(b.m, 4, 1)                       # HSM = 1 again, as after the handshake
+    b.run_ms(20)
+    assert b.renum, "parked later on a stale suspend"
+    fw = firmware_bytes(firmware)
+    send_midi(b, midi_stream(fw))
     dc = b.disconnect_count
     assert b.ep2_out(go_event(fw))
     assert wait_renumerated(b, dc)

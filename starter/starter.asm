@@ -32,6 +32,16 @@
 ; Standard requests: GET_DESCRIPTOR for the device and configuration descriptors is
 ; answered, every other device-to-host request is stalled (there is no room for
 ; GET_STATUS; macOS sends none), and every host-to-device request is acknowledged.
+;
+; PARK = 1 (make starter-park, for trying from RAM only for now) adds: when the bus goes
+; quiet (USB suspend, which is also what a pulled cable looks like) after high-speed
+; enumeration, hand USB back to the chip's own device (RENUM = 0) and stop. A short unplug
+; does not reset the FX2 and scrambles its RAM (hw/INCIDENT-2026-12-09.md); with RENUM = 0
+; the chip's hardware answers the next enumeration, as on a stock camera. A suspend seen
+; before high-speed enumeration (the bus is idle at power-on until the host resets it) is
+; cleared and otherwise ignored, so a stale one cannot park the starter later.
+PARK = 0                                ; the Makefile's starter-park rule makes this 1
+
 MPAGE      = 0x92
 AUTOPTRH1  = 0x9A
 AUTOPTRL1  = 0x9B
@@ -39,6 +49,7 @@ EP2468STAT = 0xAA
 APTRSETUP  = 0xAF
 ; low address bytes of registers in page 0xE6, used with MPAGE = 0xE6 and MOVX @R0
 USBIRQ     = 0x5D
+USBCS      = 0x80
 XAUTODAT1  = 0x7B
 EP2BCH     = 0x90
 EP2BCL     = 0x91
@@ -96,7 +107,20 @@ ack:    mov     a,#0x80                 ; clear HSNAK: ACK the status stage
 cs:     mov     r0,#EP0CS
         movx    @r0,a
         sjmp    loop
-ep:     mov     a,EP2468STAT
+ep:
+        .if PARK
+        jnb     0xE3,ep2                ; A is USBIRQ: no SUSP, the bus is busy
+        mov     a,#0x08
+        movx    @r0,a                   ; clear SUSP (r0 is still USBIRQ)
+        mov     r0,#USBCS
+        movx    a,@r0
+        jnb     0xE7,ep2                ; not enumerated at high speed yet (HSM): carry on
+        clr     a
+        movx    @r0,a                   ; RENUM = 0: the chip's own USB device answers now
+        mov     MPAGE,#0x00             ; if a short unplug scrambles RAM and the CPU runs
+park:   sjmp    park                    ; garbage, MOVX @Ri no longer reaches page 0xE6
+        .endif
+ep2:    mov     a,EP2468STAT
         jb      0xE0,loop               ; EP2 empty
         mov     r0,#EP2BCH
         movx    a,@r0                   ; byte count H (0-2)
@@ -134,6 +158,7 @@ other:  cjne    r3,#0xEF,next           ; not pitch bend on channel 16: ignore i
         xrl     a,r6
         jnz     next                    ; its byte is not s2: ignore it
         ljmp    0x0000                  ; start the firmware
+        .even                           ; the Setup Data Pointer needs word-aligned descriptors
 dev:    .db 18,1,0x00,0x02,0,0,0,64, 0x18,0x16,0x40,0x09, 0x00,0x00, 0,0,0,1
 conf:   .db 9,2,63,0,2,1,0,0x80,50      ; 2 interfaces, bus powered, 100 mA
         .db 9,4,0,0,0,1,1,0,0           ; Audio Control interface (required by USB MIDI 1.0)

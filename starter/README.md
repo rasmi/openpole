@@ -119,7 +119,12 @@ gives 0x06, and the starter relies on that.
   clean power-on reset and with its RAM scrambled. With stock, the CPU is held in reset
   and the chip's built-in USB device still answers. With the starter the CPU always runs,
   so after such an unplug the camera might answer nothing, not even 0xA0, until a long
-  unplug. That would hit QHY's software too. This has to be tested on the camera.
+  unplug. That would hit QHY's software too. On the camera it does (below). PARK = 1
+  (`make starter-park`, RAM only for now) is the fix being tried: on a USB suspend after
+  high-speed enumeration, which is what a pulled cable looks like 3 ms later, the starter
+  clears RENUM so that the chip's own USB device answers the next enumeration, as on a
+  stock camera. It does not fit the 256-byte image yet (it adds 19 bytes), and a
+  genuine host suspend would also end the MIDI device.
 - The starter does not bound the load address: an image of 0x3E00 bytes or more would
   overwrite it while it runs. The app must check the size.
 - After the second SKIP write, USBIRQ is read 2 CPU cycles later where the TRM's sync
@@ -157,6 +162,9 @@ gives 0x06, and the starter relies on that.
   messages in 0.37 s from the Mac, go `EF 0E 01`; OpenPole came up as 1209:0001 0.34 s
   later at high speed, and its D2 read the EEPROM's model bytes and GUID as in the
   backup.
+- The same version from RAM, then a short unplug (about 3 s): the camera did not come
+  back until a long unplug, the same as OpenPole and QHY's firmware after short unplugs
+  (hw/INCIDENT-2026-12-09.md). A stock camera, with nothing loaded, survives them.
 
 ## The diagnostic (diag.c, RAM only)
 
@@ -180,8 +188,9 @@ and paced mode matches the starter. Small packets cost it about twice the starte
 3. Done: the diagnostic, and this version's protocol to match.
 4. Done: this version from RAM on a Mac (above).
 5. The same from an iPhone or iPad test app.
-6. Test short unplugs (about 3 s) with the starter running from RAM: the camera must still
-   come back.
+6. Done, failed: a short unplug (about 3 s) with the starter running from RAM (above).
+   Next: the same with the PARK = 1 version (`starter_try.py load --park`, then `watch`
+   and `check`). If it comes back as the bare loader, make it fit the image.
 7. Only after those, and with the owner's go-ahead: write the image to the EEPROM. Write
    and read back everything else first, and change byte 0 from C0 to C2 last, so a failed
    write leaves a camera that still boots as stock.
