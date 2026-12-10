@@ -4,6 +4,8 @@
     python hw/starter_try.py load       # starter into RAM with 0xA0; it comes back as MIDI
     python hw/starter_try.py load --park    # the same with PARK = 1 (starter.asm): see below
     python hw/starter_try.py check      # what the camera is now: ID, interface classes, ports
+    python hw/starter_try.py spin       # control test: a 2-byte loop, USB left to the chip
+    python hw/starter_try.py spin --after   # after the unplug: CPU back in reset, RAM compared
     python hw/starter_try.py send       # OpenPole over CoreMIDI, then the go message
     python hw/starter_try.py eeprom     # full EEPROM backup and size check, through OpenPole
     python hw/starter_try.py watch -s 120   # print USB ID changes (for unplug tests)
@@ -33,7 +35,14 @@ enumeration, which is also what a pulled cable looks like, it hands USB back to 
 (RENUM = 0). The test is one short unplug (about 3 s) with `watch` running: a camera that
 comes back as 1618:0940 with vendor-class (255) interfaces (`check`) is stock again; one
 that does not come back, or comes back as anything else, is stuck as before and needs a
-long unplug. Its full record goes to
+long unplug (30 s).
+
+`spin` is the control for that: it loads `sjmp .` at 0x0000 into a stock camera and
+releases the CPU. Nothing touches USB, so RENUM stays 0 and the chip's own device keeps
+answering exactly as on a stock camera; the only difference from stock is a running CPU.
+It saves all 16 KB of RAM (read with the CPU still in reset) first. After one short unplug,
+`spin --after` (only if the camera is back as the bare loader) holds the CPU in reset again,
+which is the stock state, reads the 16 KB and compares. Its full record goes to
 hw/recordings/diag_<time>.json; the summary is printed.
 
 Needs what pmhw needs, plus python-rtmidi for CoreMIDI (`pip install python-rtmidi`),
@@ -242,6 +251,63 @@ def step_watch(seconds: float):
     emit("watch", {"changes": seen})
 
 
+SPIN = bytes([0x80, 0xFE])       # sjmp . at 0x0000
+
+
+def read_ram(h, top: int = 0x4000, chunk: int = 1024) -> bytes:
+    """All of the FX2LP's 16 KB with 0xA0, in aligned blocks (see pmhw.load_firmware)."""
+    return b"".join(bytes(h.controlRead(0xC0, 0xA0, s, 0, min(chunk, top - s), timeout=1000))
+                    for s in range(0, top, chunk))
+
+
+def step_spin(after: bool) -> dict:
+    name = "spin-after" if after else "spin"
+    if not bare_loader():
+        emit(name, {"ok": False, "ids": [f"{v:04x}:{p:04x}" for v, p in P.list_ids()],
+                    "interface_classes": camera_interface_classes(),
+                    "note": "not the bare loader (vendor class): nothing sent"})
+        raise SystemExit(1)
+    with P.usb1.USBContext() as c:
+        h = c.openByVendorIDAndProductID(*P.STOCK)
+        h.controlWrite(0x40, 0xA0, P.CPUCS, 0, b"\x01", timeout=1000)   # CPU held in reset
+        if after:
+            ram = read_ram(h)
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            (OUT / f"spin_after_{stamp}.bin").write_bytes(ram)
+            befores = sorted(OUT.glob("spin_before_*.bin"))
+            res = {"ok": True, "cpu": "held in reset (stock state)", "ram_head": ram[:16].hex(" "),
+                   "loop_intact": ram[:2] == SPIN}
+            if befores:
+                old = befores[-1].read_bytes()
+                diff = [a for a in range(len(ram)) if ram[a] != old[a]]
+                res.update({"compared_with": befores[-1].name, "bytes_changed": len(diff),
+                            "first_changed": [f"0x{a:04X}" for a in diff[:16]]})
+            h.close()
+            emit(name, res)
+            return res
+        h.controlWrite(0x40, 0xA0, 0x0000, 0, SPIN, timeout=1000)
+        ram = read_ram(h)
+        if ram[:2] != SPIN:
+            h.close()
+            emit(name, {"ok": False, "ram_head": ram[:16].hex(" "),
+                        "note": "the loop did not read back: CPU left in reset"})
+            raise SystemExit(1)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        (OUT / f"spin_before_{stamp}.bin").write_bytes(ram)
+        h.controlWrite(0x40, 0xA0, P.CPUCS, 0, b"\x00", timeout=1000)   # the CPU runs sjmp .
+        h.close()
+    w = BusWatch()
+    w.start()
+    time.sleep(10)
+    changes = w.stop()
+    classes = camera_interface_classes()
+    res = {"ok": len(changes) == 1 and bool(classes) and all(c == 255 for c in classes),
+           "released_at": time.strftime("%H:%M:%S"), "bus_changes_10s": changes,
+           "interface_classes": classes, "saved": f"spin_before_{stamp}.bin"}
+    emit(name, res)
+    return res
+
+
 def step_check() -> dict:
     """What the camera is right now. stock: the chip's own loader, ready for 0xA0."""
     classes = camera_interface_classes()
@@ -433,7 +499,10 @@ def step_diag(port: str | None, phases: list[str], idle_s: float) -> dict:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("step", choices=["all", "load", "send", "eeprom", "watch", "check", "diag"])
+    ap.add_argument("step", choices=["all", "load", "send", "eeprom", "watch", "check", "spin",
+                                     "diag"])
+    ap.add_argument("--after", action="store_true",
+                    help="spin: after the unplug, hold the CPU in reset and compare RAM")
     ap.add_argument("--park", action="store_true",
                     help="load: the PARK = 1 starter (build/starter-park.ihx)")
     ap.add_argument("--port", help="CoreMIDI destination name for 'send' and 'diag'")
@@ -454,6 +523,8 @@ def main():
         step_watch(a.seconds)
     if a.step == "check":
         step_check()
+    if a.step == "spin":
+        step_spin(a.after)
     if a.step == "diag":
         step_diag(a.port, [p for p in a.phases.split(",") if p], a.idle)
 
