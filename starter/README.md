@@ -116,13 +116,15 @@ gives 0x06, and the starter relies on that.
 - Every power-up starts the starter. A host that does nothing leaves the camera as a
   MIDI device.
 - Short unplugs. A short unplug (under about 20-30 s) does not give the FX2 a clean
-  power-on reset: RAM is scrambled to a degree that grows with the time out, the chip's
-  registers keep their values, and the CPU runs on. With RENUM = 0 at the replug the
+  power-on reset: RAM is partly scrambled, by amounts that vary widely from one unplug to
+  the next (about 0.4% to half of the bits), the chip's registers keep their values, and
+  the CPU may run on or restart. With RENUM = 0 at the replug the
   chip's own USB device answers and the camera comes back as stock; with RENUM = 1 (the
   starter, OpenPole, QHY's firmware) it is stuck until unplugged for 30 s. So a quick
   replug before the app has loaded OpenPole now needs the 30 s unplug too, as one after
   it already does. Parking (handing USB back to the chip when the cable goes) came back
-  1 of 6 across four RAM-test builds and would add about 50 bytes; it is not used. Notes:
+  1 of 6 across four RAM-test builds and would add 30 to 65 bytes to a 255-byte image;
+  it is not used. Notes:
   hw/INCIDENT-2026-12-10.md. The test builds and the unplug probe are in the history at
   587a193.
 - The starter does not bound the load address: an image of 0x3E00 bytes or more would
