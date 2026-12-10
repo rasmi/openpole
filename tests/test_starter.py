@@ -71,6 +71,11 @@ def parksof_ihx(tmp_path_factory):
 
 
 @pytest.fixture(scope="session")
+def parkvec_ihx(tmp_path_factory):
+    return assemble(tmp_path_factory, "starter-parkvec", "PARKVEC")
+
+
+@pytest.fixture(scope="session")
 def image(starter_ihx):
     return mkc2.build(starter_ihx, STOCK)
 
@@ -489,4 +494,50 @@ def test_parksof_is_not_armed_before_the_host_configures_it(parksof_ihx):
     assert b.renum, "parked before the host configured it"
     assert is_midi(b.enumerate())
     b.run_ms(20)
+    assert b.renum
+
+
+# --- PARKVEC = 1: a restart at 0x0000 parks (RAM only for now) ----------------------------
+
+def restart_cpu(b: F.Bench):
+    """The CPU starts again at 0x0000 with RAM as it is (what a short unplug seems to do)."""
+    b.L.fx2_setv(b.m, 14, 1)
+    b.run_us(10)
+    b.L.fx2_setv(b.m, 14, 0)
+
+
+def test_parkvec_points_the_reset_vector_at_a_park(parkvec_ihx, firmware, profile):
+    b, d = ram_run(parkvec_ihx)
+    assert is_midi(d)
+    assert b.x[0] == 0x02 and (b.x[1], b.x[2]) != (mkc2.SHIM_BASE >> 8, mkc2.SHIM_BASE & 0xFF)
+    b.run_ms(20)
+    assert b.renum
+    restart_cpu(b)
+    assert b.run_until(lambda: not b.renum, 1), "a restart at 0x0000 did not clear RENUM"
+    assert b.usb_connected and b.x[0xE680] & 0x0B == 0
+    b.bus_reset()                                 # the cable back in
+    dev = b.enumerate()["device"]
+    assert dev[4:7] == b"\xff\xff\xff" and struct.unpack_from("<HH", dev, 8) == (0x1618, 0x0940)
+    assert load_over_0xa0(b, firmware), "OpenPole did not come up after a 0xA0 load"
+    assert struct.unpack_from("<HH", b.descriptors["device"], 8) == (profile.vid, profile.pid)
+
+
+def test_parkvec_still_loads_and_starts_the_firmware(parkvec_ihx, firmware, profile):
+    b, d = ram_run(parkvec_ihx)
+    fw = firmware_bytes(firmware)
+    send_midi(b, midi_stream(fw), sizes=(4, 508, 64, 256, 260, 124))
+    assert bytes(b.x[a] for a in range(len(fw))) == fw, "the firmware's own vector should replace the park's"
+    dc = b.disconnect_count
+    assert b.ep2_out(go_event(fw))
+    assert wait_renumerated(b, dc)
+    assert struct.unpack_from("<HH", b.descriptors["device"], 8) == (profile.vid, profile.pid)
+
+
+def test_without_parkvec_a_restart_runs_the_shim_again(starter_ihx):
+    """Why PARKVEC: in the RAM test a restart at 0x0000 runs the shim, which sets RENUM
+    and reconnects, whatever the starter did before."""
+    b, d = ram_run(starter_ihx)
+    dc = b.disconnect_count
+    restart_cpu(b)
+    assert b.run_until(lambda: b.disconnect_count > dc, 100)
     assert b.renum

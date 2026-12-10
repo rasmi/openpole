@@ -192,8 +192,12 @@ and paced mode matches the starter. Small packets cost it about twice the starte
    PARK = 1 (park on SUSP) failed the same way after 5.3 s out. Controls with USB left
    to the chip (RENUM = 0) and the CPU running came back as stock 3 times out of 3
    (3.7, 4.4 and 1.8 s out), though RAM was scrambled and the CPU ran garbage (`spin`,
-   `probe`). So RENUM must be 0 when the power comes back. Next: PARKSOF = 1, which parks
-   about 0.4 ms after the SOFs stop instead of 3 ms (`starter_try.py load --parksof`).
+   `probe`). So RENUM must be 0 when the power comes back. PARKSOF = 1, which parks
+   about 0.4 ms after the SOFs stop, failed 2 of 2 (2.57 s: no attach at all; 3.01 s:
+   the usual descriptor timeouts). But in these RAM tests 0x0000 jumps to the shim, which
+   sets RENUM and reconnects: if the CPU restarts at 0x0000 after a short unplug, it undoes
+   any park. Next: PARKVEC = 1, which points 0x0000 at a park once the starter runs
+   (`starter_try.py load --parkvec`). Notes: hw/INCIDENT-2026-12-10.md on main.
 7. Only after those, and with the owner's go-ahead: write the image to the EEPROM. Write
    and read back everything else first, and change byte 0 from C0 to C2 last, so a failed
    write leaves a camera that still boots as stock.

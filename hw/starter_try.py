@@ -4,6 +4,7 @@
     python hw/starter_try.py load       # starter into RAM with 0xA0; it comes back as MIDI
     python hw/starter_try.py load --park    # the same with PARK = 1 (starter.asm): see below
     python hw/starter_try.py load --parksof # the same with PARKSOF = 1: parks when SOFs stop
+    python hw/starter_try.py load --parkvec # the same with PARKVEC = 1: a restart parks
     python hw/starter_try.py check      # what the camera is now: ID, interface classes, ports
     python hw/starter_try.py spin       # control test: a 2-byte loop, USB left to the chip
     python hw/starter_try.py spin --after   # after the unplug: CPU back in reset, RAM compared
@@ -84,6 +85,7 @@ FIRMWARE = ROOT / "build" / "openpole.hex"
 STARTER = ROOT / "build" / "starter.ihx"
 STARTER_PARK = ROOT / "build" / "starter-park.ihx"
 STARTER_PARKSOF = ROOT / "build" / "starter-parksof.ihx"
+STARTER_PARKVEC = ROOT / "build" / "starter-parkvec.ihx"
 PROBE = ROOT / "build" / "starter-probe.ihx"
 DIAG = ROOT / "build" / "starter-diag.ihx"
 
@@ -135,7 +137,7 @@ def bare_loader() -> bool:
     return bool(classes) and all(c == 255 for c in classes)
 
 
-def step_load(park: bool = False, parksof: bool = False) -> dict:
+def step_load(park: bool = False, parksof: bool = False, parkvec: bool = False) -> dict:
     ids = P.list_ids()
     if P.STOCK not in ids or not bare_loader():
         emit("load", {"ok": False, "ids": [f"{v:04x}:{p:04x}" for v, p in ids],
@@ -144,7 +146,8 @@ def step_load(park: bool = False, parksof: bool = False) -> dict:
         raise SystemExit(1)
     before = midi_ports()
     hexfile = OUT / "starter-ram.hex"
-    src = STARTER_PARKSOF if parksof else STARTER_PARK if park else STARTER
+    src = (STARTER_PARKVEC if parkvec else STARTER_PARKSOF if parksof
+           else STARTER_PARK if park else STARTER)
     hexfile.write_text(mkc2.to_ihx(mkc2.ram_image(src.read_text())))
     r = P.load_firmware(hexfile, loader=P.STOCK)
     gone = P.wait_gone(P.STOCK, 3)
@@ -575,6 +578,8 @@ def main():
                     help="load: the PARK = 1 starter (build/starter-park.ihx)")
     ap.add_argument("--parksof", action="store_true",
                     help="load: the PARKSOF = 1 starter (build/starter-parksof.ihx)")
+    ap.add_argument("--parkvec", action="store_true",
+                    help="load: the PARKVEC = 1 starter (build/starter-parkvec.ihx)")
     ap.add_argument("--port", help="CoreMIDI destination name for 'send' and 'diag'")
     ap.add_argument("-s", "--seconds", type=float, default=60)
     ap.add_argument("--phases", default=",".join(D.PHASES),
@@ -582,7 +587,7 @@ def main():
     ap.add_argument("--idle", type=float, default=20, help="diag: seconds of the idle phase")
     a = ap.parse_args()
     if a.step in ("load", "all"):
-        r = step_load(a.park, a.parksof)
+        r = step_load(a.park, a.parksof, a.parkvec)
         if not r["ok"] and a.step == "all":
             raise SystemExit(1)
     if a.step in ("send", "all"):

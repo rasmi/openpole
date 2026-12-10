@@ -51,6 +51,13 @@ PARK = 0                                ; the Makefile's starter-park rule makes
 ; host-to-device request and TH0 is cleared at every SOF. A host that resets a configured
 ; device, or a full-speed host (a SOF every 1 ms), also parks it.
 PARKSOF = 0                             ; the Makefile's starter-parksof rule makes this 1
+;
+; PARKVEC = 1 (make starter-parkvec, RAM only): once running, point the reset vector at
+; 0x0000 at a routine that clears RENUM and loops. If the CPU restarts at 0x0000 after a
+; short unplug, it parks instead of running whatever 0x0000 held (in the RAM test that is
+; the shim, which turns RENUM back on and reconnects). Loading the firmware overwrites
+; 0x0000 with the firmware's own vector, as it should.
+PARKVEC = 0                             ; the Makefile's starter-parkvec rule makes this 1
 
 MPAGE      = 0x92
 AUTOPTRH1  = 0x9A
@@ -80,6 +87,17 @@ stall:  mov     a,#0x81                 ; STALL (4 bytes ahead of the kept EEPRO
 kept:   .db 0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
         .db 0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
 start:  mov     MPAGE,#0xE6
+        .if PARKVEC
+        mov     dptr,#0x0000
+        mov     a,#0x02                 ; ljmp parkv
+        movx    @dptr,a
+        inc     dptr
+        mov     a,#>parkv
+        movx    @dptr,a
+        inc     dptr
+        mov     a,#<parkv
+        movx    @dptr,a
+        .endif
         mov     APTRSETUP,#0x07         ; enable both autopointers, incrementing
         clr     a
         mov     r5,a                    ; s1
@@ -197,6 +215,12 @@ other:  cjne    r3,#0xEF,next           ; not pitch bend on channel 16: ignore i
         xrl     a,r6
         jnz     next                    ; its byte is not s2: ignore it
         ljmp    0x0000                  ; start the firmware
+        .if PARKVEC
+parkv:  mov     dptr,#0xE680            ; USBCS (a CPU reset has reset MPAGE)
+        clr     a
+        movx    @dptr,a                 ; RENUM = 0: the chip's own USB device answers now
+pv:     sjmp    pv
+        .endif
         .even                           ; the Setup Data Pointer needs word-aligned descriptors
 dev:    .db 18,1,0x00,0x02,0,0,0,64, 0x18,0x16,0x40,0x09, 0x00,0x00, 0,0,0,1
 conf:   .db 9,2,63,0,2,1,0,0x80,50      ; 2 interfaces, bus powered, 100 mA
