@@ -48,9 +48,9 @@ which is the stock state, reads the 16 KB and compares.
 
 `probe` loads starter/probe.c the same way (USB left to the chip, so a short unplug leaves
 the camera stock): it times how long the CPU keeps running after the host's SOFs stop and
-whether SUSP comes first. It reads the probe's 16-byte status twice while it runs (0xA0
-reads only, to a device still showing the bare loader's vendor-class interfaces) to check
-that SOFs are arriving. After one short unplug, `probe --after` holds the CPU in reset,
+whether SUSP comes first. To check that SOFs arrive it holds the CPU in reset after 5 s,
+reads the probe's status, and releases it again (a 0xA0 read while the CPU runs returns
+the code the CPU is fetching, not RAM); the probe then starts over. After one short unplug, `probe --after` holds the CPU in reset,
 reads the 16 KB and decodes the timings (starter/probe.py). Its full record goes to
 hw/recordings/diag_<time>.json; the summary is printed.
 
@@ -340,28 +340,35 @@ def step_probe(after: bool) -> dict:
         emit(name, res)
         return res
     r = P.load_firmware(PROBE, verify=True, loader=P.STOCK)
-    status = []
-    for _ in range(2):
-        time.sleep(1.0)
-        with P.usb1.USBContext() as c:
-            h = c.openByVendorIDAndProductID(*P.STOCK)
-            st = bytes(h.controlRead(0xC0, 0xA0, PR.ST, 0, 16, timeout=1000))
-            h.close()
-        status.append({"magic": st[:4].decode("latin-1"), "sofs": int.from_bytes(st[4:8], "little"),
-                       "run": st[8], "active": st[9], "susps": st[10]})
+    t_release = time.monotonic()
+    time.sleep(5.0)
+    # 0xA0 reads while the CPU runs return what the 8051 is fetching, not RAM (seen on the
+    # camera, 2026-12-10): hold the CPU in reset to read the status, then release it again,
+    # and the probe starts over (it clears its RAM and counts again).
+    with P.usb1.USBContext() as c:
+        h = c.openByVendorIDAndProductID(*P.STOCK)
+        h.controlWrite(0x40, 0xA0, P.CPUCS, 0, b"\x01", timeout=1000)
+        held = time.monotonic() - t_release
+        st = bytes(h.controlRead(0xC0, 0xA0, PR.ST, 0, 16, timeout=1000))
+        tape = bytes(h.controlRead(0xC0, 0xA0, PR.TAPE, 0, 16, timeout=1000))
+        h.controlWrite(0x40, 0xA0, P.CPUCS, 0, b"\x00", timeout=1000)
+        h.close()
+    status = {"magic": st[:4].decode("latin-1"), "sofs": int.from_bytes(st[4:8], "little"),
+              "run": st[8], "active": st[9], "susps": st[10], "tape_head": tape.hex(" "),
+              "ran_s": round(held, 2)}
+    sof_rate = round(status["sofs"] / max(held - 0.15, 0.1))     # it clears RAM for ~0.1 s first
     w = BusWatch()
     w.start()
     time.sleep(8)
     changes = w.stop()
     classes = camera_interface_classes()
-    sof_rate = status[1]["sofs"] - status[0]["sofs"]
-    res = {"ok": (status[1]["magic"] == "PRB1" and 7000 <= sof_rate <= 9000
-                  and status[1]["active"] == 0 and len(changes) == 1
-                  and bool(classes) and all(c == 255 for c in classes)),
+    res = {"ok": (status["magic"] == "PRB1" and 7000 <= sof_rate <= 9000
+                  and status["active"] == 0 and status["run"] == PR.RUN0 and not any(tape)
+                  and len(changes) == 1 and bool(classes) and all(c == 255 for c in classes)),
            "load": r, "status": status, "sofs_per_s": sof_rate, "bus_changes_8s": changes,
            "interface_classes": classes,
-           "note": "ok: SOFs arrive (8000 a second at high speed), no tape running, still the "
-                   "bare loader: ready for one short unplug"}
+           "note": "ok: SOFs arrived (8000 a second at high speed) with no tape started; the "
+                   "probe was released again and runs afresh: ready for one short unplug"}
     emit(name, res)
     return res
 
