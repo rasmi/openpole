@@ -41,11 +41,23 @@
 ; before high-speed enumeration (the bus is idle at power-on until the host resets it) is
 ; cleared and otherwise ignored, so a stale one cannot park the starter later.
 PARK = 0                                ; the Makefile's starter-park rule makes this 1
+;
+; PARKSOF = 1 (make starter-parksof, RAM only) parks sooner: the host sends a SOF every
+; 125 us at high speed, so when about 400 us pass without one after the host has
+; configured the device (its first host-to-device request), the cable has gone, the host
+; has suspended the bus, or it is resetting it. A short unplug with PARK = 1 still came
+; back stuck (2026-12-10): the camera's power may not last the 3 ms that SUSP takes.
+; Timer 0 (mode 0 after reset: TH0 counts every 32 us at 12 MHz) is started by the first
+; host-to-device request and TH0 is cleared at every SOF. A host that resets a configured
+; device, or a full-speed host (a SOF every 1 ms), also parks it.
+PARKSOF = 0                             ; the Makefile's starter-parksof rule makes this 1
 
 MPAGE      = 0x92
 AUTOPTRH1  = 0x9A
 AUTOPTRL1  = 0x9B
 EP2468STAT = 0xAA
+TH0        = 0x8C
+TR0        = 0x8C                       ; TCON.4
 APTRSETUP  = 0xAF
 ; low address bytes of registers in page 0xE6, used with MPAGE = 0xE6 and MOVX @R0
 USBIRQ     = 0x5D
@@ -84,7 +96,11 @@ loop:   mov     r0,#USBIRQ
         movx    @r0,a                   ; clear the USB interrupt flags seen
         mov     r0,#SETUPDAT
         movx    a,@r0                   ; bmRequestType
+        .if PARKSOF
+        jnb     0xE7,out                ; host-to-device (SET_CONFIGURATION...): arm, ACK
+        .else
         jnb     0xE7,ack                ; host-to-device (SET_CONFIGURATION...): ACK
+        .endif
         inc     r0
         movx    a,@r0                   ; bRequest
         cjne    a,#6,stall              ; only GET_DESCRIPTOR
@@ -107,7 +123,26 @@ ack:    mov     a,#0x80                 ; clear HSNAK: ACK the status stage
 cs:     mov     r0,#EP0CS
         movx    @r0,a
         sjmp    loop
+        .if PARKSOF
+out:    setb    TR0                     ; start the no-SOF timer
+        sjmp    ack
+        .endif
 ep:
+        .if PARKSOF
+        jnb     0xE1,nosof              ; A is USBIRQ: no SOF since the last look
+        mov     a,#0x02
+        movx    @r0,a                   ; clear SOF (r0 is still USBIRQ)
+        mov     TH0,#0                  ; the host is there
+        sjmp    loop
+nosof:  mov     a,TH0
+        add     a,#0xF4                 ; carry: TH0 >= 12, 384 us or more without a SOF
+        jnc     ep2
+        mov     r0,#USBCS
+        clr     a
+        movx    @r0,a                   ; RENUM = 0: the chip's own USB device answers now
+        mov     MPAGE,#0x00
+parks:  sjmp    parks
+        .endif
         .if PARK
         jnb     0xE3,ep2                ; A is USBIRQ: no SUSP, the bus is busy
         mov     a,#0x08
@@ -153,7 +188,11 @@ pkt:    mov     r0,#XAUTODAT1           ; every USB-MIDI event is 4 bytes: read 
         add     a,r6
         mov     r6,a                    ; s2 += s1
 next:   djnz    r4,pkt
+        .if PARKSOF
+        ajmp    done                    ; out of sjmp's reach with PARKSOF's code
+        .else
         sjmp    done
+        .endif
 other:  cjne    r3,#0xEF,next           ; not pitch bend on channel 16: ignore it
         xrl     a,r6
         jnz     next                    ; its byte is not s2: ignore it

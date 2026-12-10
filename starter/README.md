@@ -189,8 +189,11 @@ and paced mode matches the starter. Small packets cost it about twice the starte
 4. Done: this version from RAM on a Mac (above).
 5. The same from an iPhone or iPad test app.
 6. Done, failed: a short unplug (about 3 s) with the starter running from RAM (above).
-   Next: the same with the PARK = 1 version (`starter_try.py load --park`, then `watch`
-   and `check`). If it comes back as the bare loader, make it fit the image.
+   PARK = 1 (park on SUSP) failed the same way after 5.3 s out. Controls with USB left
+   to the chip (RENUM = 0) and the CPU running came back as stock 3 times out of 3
+   (3.7, 4.4 and 1.8 s out), though RAM was scrambled and the CPU ran garbage (`spin`,
+   `probe`). So RENUM must be 0 when the power comes back. Next: PARKSOF = 1, which parks
+   about 0.4 ms after the SOFs stop instead of 3 ms (`starter_try.py load --parksof`).
 7. Only after those, and with the owner's go-ahead: write the image to the EEPROM. Write
    and read back everything else first, and change byte 0 from C0 to C2 last, so a failed
    write leaves a camera that still boots as stock.

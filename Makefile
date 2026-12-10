@@ -96,6 +96,17 @@ $(BUILD)/starter-park.ihx: starter/starter.asm
 	sdas8051 -plosgff $(BUILD)/park/starter-park.rel $(BUILD)/park/starter-park.asm
 	sdld -i $@ $(BUILD)/park/starter-park.rel
 
+# Its PARKSOF = 1 version (park when the SOFs stop), for trying from RAM only:
+# hw/starter_try.py load --parksof loads it.
+starter-parksof: $(BUILD)/starter-parksof.ihx
+
+$(BUILD)/starter-parksof.ihx: starter/starter.asm
+	@mkdir -p $(BUILD)/parksof
+	sed 's/^PARKSOF = 0 /PARKSOF = 1 /' $< > $(BUILD)/parksof/starter-parksof.asm
+	grep -q '^PARKSOF = 1 ' $(BUILD)/parksof/starter-parksof.asm
+	sdas8051 -plosgff $(BUILD)/parksof/starter-parksof.rel $(BUILD)/parksof/starter-parksof.asm
+	sdld -i $@ $(BUILD)/parksof/starter-parksof.rel
+
 # The unplug-timing probe (starter/probe.c), for RAM only: hw/starter_try.py probe loads it.
 starter-probe: $(BUILD)/starter-probe.ihx
 
@@ -116,11 +127,11 @@ $(BUILD)/starter-diag.ihx: starter/diag.c
 		-o $(BUILD)/diag/starter-diag.ihx $<
 	cp $(BUILD)/diag/starter-diag.ihx $@
 
-test: $(BUILD)/openpole.hex $(BUILD)/starter.ihx $(BUILD)/starter-park.ihx $(BUILD)/starter-probe.ihx \
+test: $(BUILD)/openpole.hex $(BUILD)/starter.ihx $(BUILD)/starter-park.ihx $(BUILD)/starter-parksof.ihx $(BUILD)/starter-probe.ihx \
 		$(BUILD)/starter-diag.ihx
 	python3 -m pytest tests --firmware $(BUILD)/openpole.hex
 
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all debug starter starter-park starter-probe starter-diag test clean FORCE
+.PHONY: all debug starter starter-park starter-parksof starter-probe starter-diag test clean FORCE

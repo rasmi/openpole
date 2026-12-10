@@ -33,9 +33,9 @@ STOCK = F.default_eeprom()          # QHY's header (C0, 1618:0940), model, GUID;
 MACOS_HELLO = bytes([0x06, 0xF0, 0xF7, 0x00])   # what macOS sends a new MIDI device (2026-12-10)
 
 
-def assemble(tmp_path_factory, name: str, park: bool) -> str:
-    """starter/starter.asm assembled, with PARK = 1 if park (as the Makefile does it), or
-    build/<name>.ihx if it is newer than the source."""
+def assemble(tmp_path_factory, name: str, symbol: str | None = None) -> str:
+    """starter/starter.asm assembled, with symbol (PARK or PARKSOF) set to 1 as the Makefile
+    does it, or build/<name>.ihx if it is newer than the source."""
     src = ROOT / "starter" / "starter.asm"
     built = ROOT / "build" / (name + ".ihx")
     if built.exists() and built.stat().st_mtime >= src.stat().st_mtime:
@@ -43,9 +43,9 @@ def assemble(tmp_path_factory, name: str, park: bool) -> str:
     if not (shutil.which("sdas8051") and shutil.which("sdld")):
         pytest.skip("sdas8051/sdld (SDCC) not installed and build/%s.ihx not built" % name)
     text = src.read_text()
-    assert text.count("\nPARK = 0 ") == 1
-    if park:
-        text = text.replace("\nPARK = 0 ", "\nPARK = 1 ")
+    if symbol:
+        assert text.count("\n%s = 0 " % symbol) == 1
+        text = text.replace("\n%s = 0 " % symbol, "\n%s = 1 " % symbol)
     d = tmp_path_factory.mktemp(name)
     (d / (name + ".asm")).write_text(text)
     subprocess.run(["sdas8051", "-plosgff", str(d / (name + ".rel")), str(d / (name + ".asm"))],
@@ -57,12 +57,17 @@ def assemble(tmp_path_factory, name: str, park: bool) -> str:
 
 @pytest.fixture(scope="session")
 def starter_ihx(tmp_path_factory):
-    return assemble(tmp_path_factory, "starter", park=False)
+    return assemble(tmp_path_factory, "starter")
 
 
 @pytest.fixture(scope="session")
 def park_ihx(tmp_path_factory):
-    return assemble(tmp_path_factory, "starter-park", park=True)
+    return assemble(tmp_path_factory, "starter-park", "PARK")
+
+
+@pytest.fixture(scope="session")
+def parksof_ihx(tmp_path_factory):
+    return assemble(tmp_path_factory, "starter-parksof", "PARKSOF")
 
 
 @pytest.fixture(scope="session")
@@ -426,3 +431,62 @@ def test_park_ignores_a_suspend_before_high_speed_enumeration(park_ihx, firmware
     assert b.ep2_out(go_event(fw))
     assert wait_renumerated(b, dc)
     assert struct.unpack_from("<HH", b.descriptors["device"], 8) == (profile.vid, profile.pid)
+
+
+# --- PARKSOF = 1: hand USB back to the chip when the SOFs stop (RAM only for now) ----------
+
+def pull_cable(b: F.Bench, us: float) -> float | None:
+    """Disconnect (no more SOFs) and run up to us microseconds; when RENUM went to 0."""
+    t0 = b.now_us()
+    b.L.fx2_setv(b.m, 3, 0)
+    ok = b.run_until(lambda: not b.renum, us / 1000, poll_us=10)
+    return b.now_us() - t0 if ok else None
+
+
+def test_parksof_hands_usb_back_within_half_a_millisecond_of_the_last_sof(parksof_ihx, firmware, profile):
+    b, d = ram_run(parksof_ihx)
+    assert is_midi(d)
+    b.run_ms(50)
+    assert b.renum, "parked with the host there"
+    t = pull_cable(b, 2000)
+    assert t is not None and t <= 500, "RENUM still set %s us after the cable went" % t
+    assert not b.oscillator_stopped and b.x[0xE680] & 0x0B == 0
+    b.L.fx2_setv(b.m, 3, 1)                       # the cable back in
+    b.bus_reset()
+    dev = b.enumerate()["device"]
+    assert dev[4:7] == b"\xff\xff\xff" and struct.unpack_from("<HH", dev, 8) == (0x1618, 0x0940)
+    assert load_over_0xa0(b, firmware), "OpenPole did not come up after a 0xA0 load"
+    assert struct.unpack_from("<HH", b.descriptors["device"], 8) == (profile.vid, profile.pid)
+
+
+def test_parksof_loads_and_starts_the_firmware_with_the_host_there(parksof_ihx, firmware, profile):
+    b, d = ram_run(parksof_ihx)
+    fw = firmware_bytes(firmware)
+    send_midi(b, midi_stream(fw), sizes=(4, 508, 64, 256, 260, 124))
+    assert b.renum
+    dc = b.disconnect_count
+    assert b.ep2_out(go_event(fw))
+    assert wait_renumerated(b, dc)
+    assert struct.unpack_from("<HH", b.descriptors["device"], 8) == (profile.vid, profile.pid)
+
+
+def test_parksof_is_not_armed_before_the_host_configures_it(parksof_ihx):
+    """Before its first host-to-device request (SET_CONFIGURATION) a host may reset the bus
+    again (no SOFs for 10 ms or more), and stale SOF flags may be there from before: it
+    must not park then."""
+    b = F.Bench(mkc2.ram_image(parksof_ihx), eeprom=STOCK)
+    b.L.fx2_setv(b.m, 20, 1)
+    b.x[0xE65D] |= 0x02                           # a SOF flag left from before the load
+    b.auto_enumerate = False
+    assert b.run_until(lambda: b.disconnect_count > 0 and b.usb_connected and b.renum, 3000)
+    b.L.fx2_setv(b.m, 10, 1)                      # no SOFs for 20 ms: a slow bus reset
+    b.run_ms(20)
+    b.L.fx2_setv(b.m, 10, 0)
+    assert b.get_descriptor(1, 0, 64).ok
+    b.L.fx2_setv(b.m, 10, 1)                      # and another, after the first request
+    b.run_ms(20)
+    b.L.fx2_setv(b.m, 10, 0)
+    assert b.renum, "parked before the host configured it"
+    assert is_midi(b.enumerate())
+    b.run_ms(20)
+    assert b.renum

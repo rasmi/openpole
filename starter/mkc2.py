@@ -9,7 +9,7 @@ The image keeps that EEPROM's USB ID and its bytes 0x10-0x27 (model, sub-model, 
 at the same offsets. This only builds a file: nothing here writes to a camera.
 
 --ram-hex instead writes a RAM image for trying the starter without touching the
-EEPROM: loaded with 0xA0 into a stock camera and released, a small shim at 0x3F00 does
+EEPROM: loaded with 0xA0 into a stock camera and released, a small shim at 0x3FC0 does
 what a C2 boot does for the starter (RENUM=1, then a reconnect) and jumps to it.
 """
 from __future__ import annotations
@@ -87,7 +87,7 @@ def build(starter_ihx: str, original: bytes, size: int = EEPROM_SIZE) -> bytes:
     return bytes(image)
 
 
-SHIM_BASE = 0x3F00
+SHIM_BASE = 0x3FC0
 
 
 def shim(start: int) -> bytes:
