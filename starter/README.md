@@ -1,9 +1,10 @@
 # MIDI starter (experimental)
 
-**Status: the first version failed on a camera (from RAM on a Mac): macOS sends every
-new MIDI device an empty SysEx, which it took for its go message. This version ignores
-everything but its own messages and checks the data before it starts. It passes on the
-emulator and has not yet run on a camera. Do not write it to a camera's EEPROM.**
+**Status: works from RAM on a camera with a Mac (2026-12-10): it enumerated as a MIDI
+device, stayed put, took OpenPole over CoreMIDI and started it. Not yet tried: an iPhone
+or iPad, short unplugs, and the EEPROM itself. Do not write it to a camera's EEPROM
+yet.** (The first version failed: macOS sends every new MIDI device an empty SysEx,
+which it took for its go message. See "On the camera".)
 
 Apps on iPhone and iPad cannot send USB control requests to an arbitrary device, so
 they cannot load firmware into the PoleMaster the way the Android app and QHY's
@@ -150,6 +151,12 @@ gives 0x06, and the starter relies on that.
 - So this version ignores every event but its own and checks the data before it starts.
   It also sets AUTOPTRSETUP to 0x07 instead of incrementing it, so that running `start`
   a second time (which the old RAM loop did) cannot turn the autopointers off.
+- This version (fc09b72), from RAM after a 41 s unplug: `load` put it in RAM with 0xA0
+  to the bare loader; it reconnected once (the shim) and macOS showed one new MIDI
+  port. No reconnect in the 50 s before the send. `send`: 14,903 bytes as 14,904 MIDI
+  messages in 0.37 s from the Mac, go `EF 0E 01`; OpenPole came up as 1209:0001 0.34 s
+  later at high speed, and its D2 read the EEPROM's model bytes and GUID as in the
+  backup.
 
 ## The diagnostic (diag.c, RAM only)
 
@@ -171,8 +178,7 @@ and paced mode matches the starter. Small packets cost it about twice the starte
 1. Done: the full EEPROM backup (above).
 2. Done, failed: the first version from RAM on a Mac (above).
 3. Done: the diagnostic, and this version's protocol to match.
-4. This version from RAM on a Mac: `python hw/starter_try.py load`, then `send`, on a
-   camera unplugged for 30 s or more.
+4. Done: this version from RAM on a Mac (above).
 5. The same from an iPhone or iPad test app.
 6. Test short unplugs (about 3 s) with the starter running from RAM: the camera must still
    come back.
