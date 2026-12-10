@@ -97,6 +97,16 @@ $(BUILD)/ptptest.hex: ptp/ptptest.c $(LIBFILES) $(BUILD)/usbid
 	sdcc $(PTP_CFLAGS) -o $(BUILD)/ptptest/ptptest.ihx $(BUILD)/ptptest/ptptest.rel $(LIBFILES)
 	cp $(BUILD)/ptptest/ptptest.ihx $@
 
+# The EEPROM helper (starter/helper.c: libfx2's boot-cypress, re-enumerating), for RAM
+# only: hw/eeprom_write.py and hw/recover.py load it to read and write the boot EEPROM.
+helper: $(BUILD)/eeprom-helper.hex
+
+$(BUILD)/eeprom-helper.hex: starter/helper.c $(LIBFILES)
+	@mkdir -p $(BUILD)/helper
+	sdcc $(CFLAGS) -I$(LIBFX2)/../boot-cypress -c -o $(BUILD)/helper/helper.rel $<
+	sdcc $(CFLAGS) -o $(BUILD)/helper/helper.ihx $(BUILD)/helper/helper.rel $(LIBFILES)
+	cp $(BUILD)/helper/helper.ihx $@
+
 # Its diagnostic version, for RAM only (starter/diag.c): hw/starter_try.py diag loads it.
 starter-diag: $(BUILD)/starter-diag.ihx
 
@@ -107,10 +117,11 @@ $(BUILD)/starter-diag.ihx: starter/diag.c
 		-o $(BUILD)/diag/starter-diag.ihx $<
 	cp $(BUILD)/diag/starter-diag.ihx $@
 
-test: $(BUILD)/openpole.hex $(BUILD)/starter.ihx $(BUILD)/starter-diag.ihx $(BUILD)/ptptest.hex
+test: $(BUILD)/openpole.hex $(BUILD)/starter.ihx $(BUILD)/starter-diag.ihx $(BUILD)/ptptest.hex \
+		$(BUILD)/eeprom-helper.hex
 	python3 -m pytest tests --firmware $(BUILD)/openpole.hex
 
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all debug starter starter-diag ptptest test clean FORCE
+.PHONY: all debug starter starter-diag ptptest helper test clean FORCE

@@ -2,8 +2,10 @@
 
 **Status: works from RAM on a camera with a Mac (2026-12-10): it enumerated as a MIDI
 device, stayed put, took OpenPole over CoreMIDI and started it, and OpenPole streamed as
-it does after a normal load. Not yet tried: an iPhone or iPad, and the EEPROM itself. Do
-not write it to a camera's EEPROM yet.** (The first version failed: macOS sends every new MIDI device an empty SysEx,
+it does after a normal load. The Android app's 0xA0 load works into it too. The tools to
+write it and take it off again are written and pass on the bench, but have not been run.
+Not yet tried: an iPhone or iPad, and the EEPROM itself. Do not write it to a camera's
+EEPROM yet.** (The first version failed: macOS sends every new MIDI device an empty SysEx,
 which it took for its go message. See "On the camera".)
 
 Apps on iPhone and iPad cannot send USB control requests to an arbitrary device, so
@@ -169,9 +171,63 @@ gives 0x06, and the starter relies on that.
   129.4 ms, first marker 78 ms after A6, no USB errors. OpenPole loaded with 0xA0 on Dec 8
   gave 37 of 37 at 129.4 ms, first marker 82 ms. Pixel statistics matched within 1%.
   Notes: hw/INCIDENT-2026-12-10.md on main.
+- The Android app's load over the running starter (14:32, from RAM): the starter loaded
+  and came up as the MIDI device, then OpenPole went into it the way PoleFaster loads it
+  (0xA0 CPUCS=1, 1 KB blocks, CPUCS=0), with a read-back while the CPU was held. OpenPole
+  came up 0.33 s after the release, its D2 matched the backup, and it streamed 38 of 38
+  frames at 129.4 ms with no USB errors. So the chip's own load works with the starter
+  running, and so does going back to stock over USB (below).
 - The same version from RAM, then a short unplug (about 3 s): the camera did not come
   back until a long unplug, the same as OpenPole and QHY's firmware after short unplugs
   (hw/INCIDENT-2026-12-09.md). A stock camera, with nothing loaded, survives them.
+
+## Writing it to the camera, and taking it off (not yet run)
+
+`hw/eeprom_write.py` writes a whole image, and `make helper` builds the firmware it uses:
+
+```
+python hw/eeprom_write.py read                        # two reads, saved; writes nothing
+python3 starter/mkc2.py build/starter.ihx --eeprom BACKUP.bin -o starter-eeprom.bin
+python hw/eeprom_write.py plan  starter-eeprom.bin    # what it would write; writes nothing
+python hw/eeprom_write.py write starter-eeprom.bin --yes
+python hw/eeprom_write.py write BACKUP.bin --yes      # back to stock
+```
+
+BACKUP is this camera's own full read. The EEPROM is reached through the helper
+(`starter/helper.c`): libfx2's boot-cypress firmware, built so that it re-enumerates. It
+goes into RAM with 0xA0 and answers Cypress's 0xA2 EEPROM request, one byte per EEPROM
+write cycle. It can be loaded into the stock loader, into the running starter (the Android
+app's way, checked on the camera above), or into the bare chip (04B4:8613, when byte 0 is
+neither C0 nor C2). It then shows up as 04B4:8613 with bcdDevice 0000. The tool refuses a
+camera in any other state; unplug it for 30 s first.
+
+The order keeps the camera bootable throughout:
+
+1. If byte 0 is C2 now and anything else has to change, byte 0 becomes C0 first, so the
+   camera boots as the stock loader whatever bytes 8-255 hold.
+2. Every other byte that differs, each run read back before the next.
+3. A full read-back, twice: bytes 1-255 must match the image.
+4. Byte 0 last (C0 to C2 to put the starter on), then a full read-back again.
+
+A stop anywhere leaves the old contents, the new ones, or a C0 header with the camera's
+own USB ID. The same command run again finishes the job, because the plan is made from a
+fresh read each time. Only an interrupted write of byte 0 itself can leave a value that is
+neither C0 nor C2; the chip then boots as 04B4:8613 and the tool works from there.
+
+It refuses an image that would change the USB ID (bytes 1-6) or the camera's own bytes at
+0x10-0x27 (so another camera's backup is refused), whose byte 0 is not C0 or C2, whose
+configuration byte is anything but 00 or 01 (DISCON would keep the chip off the bus), or
+whose C2 records the chip would not load.
+
+`tests/test_eeprom_write.py` (part of `make test`) checks the order, that a stop after any
+number of bytes leaves a bootable EEPROM and a rerun finishes, a read-back mismatch, the
+refusals, and on the bench: the helper coming up from the stock loader, the running
+starter and the bare chip; the starter written from stock booting as the starter; and the
+backup written from the running starter booting as the stock loader. The bench's EEPROM
+has no write-cycle time, so the helper's wait for each write is untested: it tries the
+chip up to 166 times, about 17 ms at 100 kHz, which this camera's configuration byte
+selects, against the 5 ms that common 24C02 parts take at most (this camera's part has not
+been identified).
 
 ## The diagnostic (diag.c, RAM only)
 
@@ -197,6 +253,7 @@ and paced mode matches the starter. Small packets cost it about twice the starte
 5. The same from an iPhone or iPad test app.
 6. Done: short unplugs (above, Known limits). Not fixable in the starter; the app tells
    the user to unplug for 30 s if the camera does not appear.
-7. Only after those, and with the owner's go-ahead: write the image to the EEPROM. Write
-   and read back everything else first, and change byte 0 from C0 to C2 last, so a failed
-   write leaves a camera that still boots as stock.
+7. Only after those, and with the owner's go-ahead: write the image to the EEPROM with
+   `hw/eeprom_write.py` (above), which writes and reads back everything else first and
+   changes byte 0 from C0 to C2 last, so a failed write leaves a camera that still boots
+   as stock. The same tool takes it off again from the running starter.

@@ -4,13 +4,18 @@ For a camera that no longer enumerates: plug it in with the EEPROM held off the 
 bus for the first second, so the FX2 boots with no EEPROM and shows up as 04B4:8613.
 Then run:
 
-    python hw/recover.py dump  HELPER.ihex            # reads the EEPROM, changes nothing
-    python hw/recover.py restore HELPER.ihex          # writes bytes 0-7 back to stock
+    python hw/recover.py dump  [HELPER.hex]            # reads the EEPROM, changes nothing
+    python hw/recover.py restore [HELPER.hex]          # writes bytes 0-7 back to stock
 
-HELPER is libfx2's boot-cypress firmware (0BSD), built from the libfx2 checkout the
-Makefile fetches: `make -C build/libfx2-src/firmware/library` then
-`make -C build/libfx2-src/firmware/boot-cypress`. It goes into RAM only and answers
-Cypress's standard EEPROM request (0xA2, 1-byte addresses, chip 0x50; 0xA9 for 0x51).
+HELPER is the EEPROM helper, build/eeprom-helper.hex by default (`make helper`; see
+starter/helper.c): libfx2's boot-cypress firmware (0BSD), built to re-enumerate. It goes
+into RAM only and answers Cypress's standard EEPROM request (0xA2, 1-byte addresses, chip
+0x50; 0xA9 for 0x51). It is loaded as hw/eeprom_write.py loads it, so the camera may also
+be the stock loader or the running MIDI starter.
+
+`restore` puts back only the header. To put back a whole EEPROM from a full backup (for
+example to take the MIDI starter off), use `python hw/eeprom_write.py write BACKUP --yes`,
+which writes in an order that keeps the camera bootable throughout.
 """
 from __future__ import annotations
 
@@ -19,7 +24,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import pmhw as P  # noqa: E402
+import eeprom_write as W  # noqa: E402
 
 # Bytes 0-7 as read from this unit on 2026-12-08 before it stopped enumerating:
 # C0 boot record, VID 1618, PID 0940, DID 0000, config 00.
@@ -28,16 +33,7 @@ OUT = Path(__file__).resolve().parent / "recordings"
 
 
 def open_helper(hex_path):
-    found = P.wait_for([P.CYPRESS], 30)
-    if not found:
-        sys.exit("no 04b4:8613 device: the FX2 did not boot without its EEPROM")
-    print("found 04b4:8613; loading helper into RAM")
-    print(P.load_firmware(hex_path, loader=P.CYPRESS))
-    time.sleep(0.5)
-    h = P.context().openByVendorIDAndProductID(*P.CYPRESS)
-    if h is None:
-        sys.exit("helper loaded but the device is gone")
-    return h
+    return W.open_helper(Path(hex_path))
 
 
 def read(h, chip_db: bool, n: int) -> bytes:
@@ -84,6 +80,6 @@ def restore(hex_path):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[1] not in ("dump", "restore"):
+    if len(sys.argv) not in (2, 3) or sys.argv[1] not in ("dump", "restore"):
         sys.exit(__doc__)
-    {"dump": dump, "restore": restore}[sys.argv[1]](sys.argv[2])
+    {"dump": dump, "restore": restore}[sys.argv[1]](sys.argv[2] if len(sys.argv) == 3 else W.HELPER_HEX)
