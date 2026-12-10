@@ -76,6 +76,23 @@ def parkvec_ihx(tmp_path_factory):
 
 
 @pytest.fixture(scope="session")
+def parkboth_ihx(tmp_path_factory):
+    """PARKSOF and PARKVEC together. Built here (assemble sets one symbol) unless fresh."""
+    built = ROOT / "build" / "starter-parkboth.ihx"
+    src = ROOT / "starter" / "starter.asm"
+    if built.exists() and built.stat().st_mtime >= src.stat().st_mtime:
+        return built.read_text()
+    if not (shutil.which("sdas8051") and shutil.which("sdld")):
+        pytest.skip("sdas8051/sdld (SDCC) not installed and build/starter-parkboth.ihx not built")
+    text = src.read_text().replace("\nPARKSOF = 0 ", "\nPARKSOF = 1 ").replace("\nPARKVEC = 0 ", "\nPARKVEC = 1 ")
+    d = tmp_path_factory.mktemp("parkboth")
+    (d / "p.asm").write_text(text)
+    subprocess.run(["sdas8051", "-plosgff", str(d / "p.rel"), str(d / "p.asm")], check=True, capture_output=True)
+    subprocess.run(["sdld", "-i", str(d / "p.ihx"), str(d / "p.rel")], check=True, capture_output=True)
+    return (d / "p.ihx").read_text()
+
+
+@pytest.fixture(scope="session")
 def image(starter_ihx):
     return mkc2.build(starter_ihx, STOCK)
 
@@ -510,6 +527,8 @@ def test_parkvec_points_the_reset_vector_at_a_park(parkvec_ihx, firmware, profil
     b, d = ram_run(parkvec_ihx)
     assert is_midi(d)
     assert b.x[0] == 0x02 and (b.x[1], b.x[2]) != (mkc2.SHIM_BASE >> 8, mkc2.SHIM_BASE & 0xFF)
+    assert [b.x[mkc2.SHIM_BASE + i] for i in range(3)] == [b.x[i] for i in range(3)], \
+        "the shim should jump to the park too"
     b.run_ms(20)
     assert b.renum
     restart_cpu(b)
@@ -541,3 +560,34 @@ def test_without_parkvec_a_restart_runs_the_shim_again(starter_ihx):
     restart_cpu(b)
     assert b.run_until(lambda: b.disconnect_count > dc, 100)
     assert b.renum
+
+
+def test_parkboth_parks_on_the_cable_and_on_a_restart(parkboth_ihx, firmware, profile):
+    """PARKSOF and PARKVEC together: the SOFs stopping parks it, and a restart after that
+    parks it again instead of reaching the shim."""
+    b, d = ram_run(parkboth_ihx)
+    assert is_midi(d)
+    b.run_ms(20)
+    assert b.renum
+    assert [b.x[mkc2.SHIM_BASE + i] for i in range(3)] == [b.x[i] for i in range(3)]
+    t = pull_cable(b, 2000)
+    assert t is not None and t <= 500
+    restart_cpu(b)
+    b.run_ms(100)
+    assert not b.renum and b.disconnect_count == 1, "a restart turned RENUM on or reconnected"
+    b.L.fx2_setv(b.m, 3, 1)
+    b.bus_reset()
+    dev = b.enumerate()["device"]
+    assert dev[4:7] == b"\xff\xff\xff"
+    assert load_over_0xa0(b, firmware)
+    assert struct.unpack_from("<HH", b.descriptors["device"], 8) == (profile.vid, profile.pid)
+
+
+def test_parkboth_still_loads_and_starts_the_firmware(parkboth_ihx, firmware, profile):
+    b, d = ram_run(parkboth_ihx)
+    fw = firmware_bytes(firmware)
+    send_midi(b, midi_stream(fw), sizes=(4, 508, 64, 256, 260, 124))
+    dc = b.disconnect_count
+    assert b.ep2_out(go_event(fw))
+    assert wait_renumerated(b, dc)
+    assert struct.unpack_from("<HH", b.descriptors["device"], 8) == (profile.vid, profile.pid)

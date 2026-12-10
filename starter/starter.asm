@@ -57,7 +57,10 @@ PARKSOF = 0                             ; the Makefile's starter-parksof rule ma
 ; short unplug, it parks instead of running whatever 0x0000 held (in the RAM test that is
 ; the shim, which turns RENUM back on and reconnects). Loading the firmware overwrites
 ; 0x0000 with the firmware's own vector, as it should.
+; It also points the RAM test's shim (mkc2.SHIM_BASE) at that routine, so that nothing left in
+; RAM can turn RENUM back on.
 PARKVEC = 0                             ; the Makefile's starter-parkvec rule makes this 1
+SHIM       = 0x3FC0                     ; mkc2.SHIM_BASE
 
 MPAGE      = 0x92
 AUTOPTRH1  = 0x9A
@@ -89,6 +92,15 @@ kept:   .db 0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
 start:  mov     MPAGE,#0xE6
         .if PARKVEC
         mov     dptr,#0x0000
+        mov     a,#0x02                 ; ljmp parkv
+        movx    @dptr,a
+        inc     dptr
+        mov     a,#>parkv
+        movx    @dptr,a
+        inc     dptr
+        mov     a,#<parkv
+        movx    @dptr,a
+        mov     dptr,#SHIM                ; and the RAM test's shim, if it is there
         mov     a,#0x02                 ; ljmp parkv
         movx    @dptr,a
         inc     dptr

@@ -118,6 +118,19 @@ $(BUILD)/starter-parkvec.ihx: starter/starter.asm
 	sdas8051 -plosgff $(BUILD)/parkvec/starter-parkvec.rel $(BUILD)/parkvec/starter-parkvec.asm
 	sdld -i $@ $(BUILD)/parkvec/starter-parkvec.rel
 
+# PARKSOF = 1 and PARKVEC = 1 together, for trying from RAM only:
+# hw/starter_try.py load --parkboth loads it.
+starter-parkboth: $(BUILD)/starter-parkboth.ihx
+
+$(BUILD)/starter-parkboth.ihx: starter/starter.asm
+	@mkdir -p $(BUILD)/parkboth
+	sed -e 's/^PARKSOF = 0 /PARKSOF = 1 /' -e 's/^PARKVEC = 0 /PARKVEC = 1 /' $< \
+		> $(BUILD)/parkboth/starter-parkboth.asm
+	grep -q '^PARKSOF = 1 ' $(BUILD)/parkboth/starter-parkboth.asm
+	grep -q '^PARKVEC = 1 ' $(BUILD)/parkboth/starter-parkboth.asm
+	sdas8051 -plosgff $(BUILD)/parkboth/starter-parkboth.rel $(BUILD)/parkboth/starter-parkboth.asm
+	sdld -i $@ $(BUILD)/parkboth/starter-parkboth.rel
+
 # The unplug-timing probe (starter/probe.c), for RAM only: hw/starter_try.py probe loads it.
 starter-probe: $(BUILD)/starter-probe.ihx
 
@@ -139,11 +152,11 @@ $(BUILD)/starter-diag.ihx: starter/diag.c
 	cp $(BUILD)/diag/starter-diag.ihx $@
 
 test: $(BUILD)/openpole.hex $(BUILD)/starter.ihx $(BUILD)/starter-park.ihx \
-		$(BUILD)/starter-parksof.ihx $(BUILD)/starter-parkvec.ihx $(BUILD)/starter-probe.ihx \
-		$(BUILD)/starter-diag.ihx
+		$(BUILD)/starter-parksof.ihx $(BUILD)/starter-parkvec.ihx $(BUILD)/starter-parkboth.ihx \
+		$(BUILD)/starter-probe.ihx $(BUILD)/starter-diag.ihx
 	python3 -m pytest tests --firmware $(BUILD)/openpole.hex
 
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all debug starter starter-park starter-parksof starter-parkvec starter-probe starter-diag test clean FORCE
+.PHONY: all debug starter starter-park starter-parksof starter-parkvec starter-parkboth starter-probe starter-diag test clean FORCE
