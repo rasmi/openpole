@@ -549,7 +549,9 @@ static void xwrite(fx2_t *m, uint16_t a, uint8_t v) {
     case X_EP2BCL: {
         m->x[a] = v;
         if (ep2_out(m)) {
-            /* OUT: the CPU is done with its current buffer (SKIP or commit); it goes back to the host */
+            /* OUT: SKIP (bit 7) gives the CPU's current buffer back to the host. With AUTOOUT=0
+             * a write with SKIP=0 would commit it to the slave FIFO instead (TRM 8.6.2.3); the
+             * model does not tell the two apart, so firmware under test should write SKIP. */
             if (m->ep2out_cpu > 0) { m->ep2out_cpu--; m->ep2out_armed++; }
             else m->ep2out_bad_skips++;
             attn(m, A_EP2OUT, a);

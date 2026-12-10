@@ -95,6 +95,16 @@ gives 0x06, and the starter relies on that.
   buffers back again, which the TRM does not describe. Replugging recovers.
 - Every power-up starts the starter. A host that does nothing leaves the camera as a
   MIDI device.
+- Short unplugs. hw/INCIDENT-2026-12-09.md shows a ~3 s unplug can leave the FX2 without a
+  clean power-on reset and with its RAM scrambled. With stock, the CPU is held in reset
+  and the chip's built-in USB device still answers. With the starter the CPU always runs,
+  so after such an unplug the camera might answer nothing, not even 0xA0, until a long
+  unplug. That would hit QHY's software too. This has to be tested on the camera.
+- The starter does not bound the load address: an image of 0x3E00 bytes or more would
+  overwrite it while it runs. The app must check the size.
+- After the second SKIP write, USBIRQ is read 2 CPU cycles later where the TRM's sync
+  delay asks for 3. USBIRQ does not depend on EP2, so this is harmless; there is no spare
+  byte for a `nop`.
 
 ## Next steps (need the camera)
 
@@ -105,4 +115,8 @@ gives 0x06, and the starter relies on that.
    then check that macOS shows a MIDI destination and that sending OpenPole through
    CoreMIDI starts it.
 3. The same from an iPhone or iPad test app.
-4. Only after those, and with the owner's go-ahead: write the image to the EEPROM.
+4. Test short unplugs (about 3 s) with the starter running from RAM: the camera must still
+   come back.
+5. Only after those, and with the owner's go-ahead: write the image to the EEPROM. Write
+   and read back everything else first, and change byte 0 from C0 to C2 last, so a failed
+   write leaves a camera that still boots as stock.
