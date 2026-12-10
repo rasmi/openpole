@@ -34,7 +34,7 @@ it is never flashed.
 | `bench/` | An emulator of the FX2LP (8051 core, USB, slave FIFO, timers, I2C) with a timing model of the sensor and EEPROM, driven from Python. |
 | `tests/` | The conformance suite: pytest tests that talk to a firmware image over the emulated USB bus and check what comes out on USB, I2C and the chip's pins. |
 | `data/init_sequence.csv` | The sensor setup sequence (every step of D1 A0). |
-| `starter/` | Experimental, emulator-only so far: a 256-byte boot-EEPROM program that lets a phone without raw USB access (iPhone, iPad) load the firmware as MIDI. See `starter/README.md`. |
+| `starter/` | Experimental: a 256-byte boot-EEPROM program that lets a phone without raw USB access (iPhone, iPad) load the firmware as MIDI. Works from RAM on a Mac; not yet tried on an iPhone or iPad, or written to an EEPROM. See `starter/README.md`. |
 
 ## Running the suite
 
