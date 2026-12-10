@@ -97,13 +97,22 @@ def emit(step: str, result: dict):
         f.write(json.dumps(result, default=str) + "\n")
 
 
-def midi_ports() -> list[str]:
-    import rtmidi
-    m = rtmidi.MidiOut()          # a new client each time: CoreMIDI's list is then current
-    try:
-        return m.get_ports()
-    finally:
-        del m
+_PORTS = "import json, rtmidi; print(json.dumps(rtmidi.MidiOut().get_ports()))"
+
+
+def midi_ports(tries: int = 3) -> list[str]:
+    """CoreMIDI's destinations, from a new client each time (its list is then current). The
+    client is made in a child process: when CoreMIDI refuses one (error -304, seen
+    2026-12-10), python-rtmidi aborts the whole process with an uncaught C++ exception."""
+    err = ""
+    for i in range(tries):
+        r = subprocess.run([sys.executable, "-c", _PORTS], capture_output=True, text=True,
+                           timeout=15)
+        if r.returncode == 0:
+            return json.loads(r.stdout)
+        err = (r.stderr or "").strip().splitlines()[-1:] or [f"exit {r.returncode}"]
+        time.sleep(0.5 * (i + 1))
+    raise RuntimeError(f"CoreMIDI port list failed {tries} times: {err[0]}")
 
 
 def usb_view() -> str:
