@@ -76,10 +76,29 @@ $(BUILD)/debug/%.rel: $(SRC)/%.c $(SRC)/openpole.h $(BUILD)/usbid $(LIBFX2_FETCH
 	@mkdir -p $(BUILD)/debug
 	sdcc $(CFLAGS) -DOPENPOLE_DEBUG -DUSB_VID=$(USB_VID) -DUSB_PID=$(USB_PID) -c -o $@ $<
 
-test: $(BUILD)/openpole.hex
+# The MIDI starter (starter/README.md), a C2-boot program for the camera's boot EEPROM.
+# This builds only the program; starter/mkc2.py makes a camera's EEPROM image from it.
+starter: $(BUILD)/starter.ihx
+
+$(BUILD)/starter.ihx: starter/starter.asm
+	@mkdir -p $(BUILD)
+	sdas8051 -plosgff $(BUILD)/starter.rel $<
+	sdld -i $@ $(BUILD)/starter.rel
+
+# Its diagnostic version, for RAM only (starter/diag.c): hw/starter_try.py diag loads it.
+starter-diag: $(BUILD)/starter-diag.ihx
+
+$(BUILD)/starter-diag.ihx: starter/diag.c
+	@mkdir -p $(BUILD)/diag
+	sdcc -mmcs51 --model-small --std-sdcc99 --opt-code-size --iram-size 0x100 \
+		--code-loc 0x0000 --code-size 0x1000 --xram-loc 0x13C0 --xram-size 0x40 \
+		-o $(BUILD)/diag/starter-diag.ihx $<
+	cp $(BUILD)/diag/starter-diag.ihx $@
+
+test: $(BUILD)/openpole.hex $(BUILD)/starter.ihx $(BUILD)/starter-diag.ihx
 	python3 -m pytest tests --firmware $(BUILD)/openpole.hex
 
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all debug test clean FORCE
+.PHONY: all debug starter starter-diag test clean FORCE

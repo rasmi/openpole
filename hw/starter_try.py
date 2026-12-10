@@ -1,0 +1,463 @@
+"""Try the MIDI starter (starter/README.md) on a real PoleMaster without writing its EEPROM.
+
+    python hw/starter_try.py all        # everything below, in order
+    python hw/starter_try.py load       # starter into RAM with 0xA0; it comes back as MIDI
+    python hw/starter_try.py check      # what the camera is now: ID, interface classes, ports
+    python hw/starter_try.py send       # OpenPole over CoreMIDI, then the go message
+    python hw/starter_try.py eeprom     # full EEPROM backup and size check, through OpenPole
+    python hw/starter_try.py watch -s 120   # print USB ID changes (for unplug tests)
+    python hw/starter_try.py diag       # the diagnostic starter: what really arrives (below)
+
+The starter goes into RAM only, behind a shim that does what a C2 boot would (RENUM=1,
+reconnect): see `mkc2.py --ram-hex`. The EEPROM is only read, with OpenPole's CA
+request. Nothing here sends CB or B4 (pmhw refuses them anyway).
+
+`diag` loads starter/diag.c instead: it enumerates exactly as the starter does, but never
+starts anything. It records the EP2 state it starts in, every SETUP, bus reset and suspend,
+and every USB-MIDI event that arrives, and this script reads that back with vendor request
+0xDA (never 0xA0) while it runs these phases (starter/diagread.py):
+
+    idle            nothing sent for --idle seconds: does anything arrive on its own?
+    counter         16384 pitch bends counting 0-16383: is anything lost, repeated or reordered?
+    firmware        OpenPole exactly as `send` sends it, then the go message
+    firmware-paced  the same, with the diagnostic as slow as the starter
+    rearm           the starter's two SKIP writes again, with both buffers already armed
+    reconnect       disconnect, reconnect and re-arm, as the starter's go does in RAM
+
+It needs a stock camera (unplugged for 30 s or more, back as 1618:0940), and leaves the
+diagnostic running: unplug for 30 s or more afterwards. Its full record goes to
+hw/recordings/diag_<time>.json; the summary is printed.
+
+Needs what pmhw needs, plus python-rtmidi for CoreMIDI (`pip install python-rtmidi`),
+build/openpole.hex, build/starter.ihx and build/starter-diag.ihx (`make`, `make starter`,
+`make starter-diag`). Each step prints JSON and appends it to hw/recordings/results.jsonl.
+
+The quick-unplug experiments of 2026-12-10 (the parking variants, `spin` and `probe`) are
+in the history at 587a193 and written up in hw/INCIDENT-2026-12-10.md.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(ROOT / "starter"))
+import pmhw as P  # noqa: E402
+import mkc2  # noqa: E402
+import diagread as D  # noqa: E402
+
+OUT = HERE / "recordings"
+OUT.mkdir(exist_ok=True)
+FIRMWARE = ROOT / "build" / "openpole.hex"
+STARTER = ROOT / "build" / "starter.ihx"
+DIAG = ROOT / "build" / "starter-diag.ihx"
+
+
+def emit(step: str, result: dict):
+    result = {"step": "starter-" + step, "time": time.strftime("%Y-%m-%dT%H:%M:%S"), **result}
+    print(json.dumps(result, indent=1, default=str), flush=True)
+    with open(OUT / "results.jsonl", "a") as f:
+        f.write(json.dumps(result, default=str) + "\n")
+
+
+_PORTS = "import json, rtmidi; print(json.dumps(rtmidi.MidiOut().get_ports()))"
+
+
+def midi_ports(tries: int = 3) -> list[str]:
+    """CoreMIDI's destinations, from a new client each time (its list is then current). The
+    client is made in a child process: when CoreMIDI refuses one (error -304, seen
+    2026-12-10), python-rtmidi aborts the whole process with an uncaught C++ exception."""
+    err = ""
+    for i in range(tries):
+        r = subprocess.run([sys.executable, "-c", _PORTS], capture_output=True, text=True,
+                           timeout=15)
+        if r.returncode == 0:
+            return json.loads(r.stdout)
+        err = (r.stderr or "").strip().splitlines()[-1:] or [f"exit {r.returncode}"]
+        time.sleep(0.5 * (i + 1))
+    raise RuntimeError(f"CoreMIDI port list failed {tries} times: {err[0]}")
+
+
+def usb_view() -> str:
+    """macOS's own view of the camera (interfaces and classes). Newer macOS lists USB
+    devices under SPUSBHostDataType; SPUSBDataType then prints nothing."""
+    for kind in ("SPUSBHostDataType", "SPUSBDataType"):
+        try:
+            out = subprocess.run(["system_profiler", kind], capture_output=True,
+                                 text=True, timeout=30).stdout
+        except Exception as e:  # noqa: BLE001
+            return f"system_profiler failed: {e}"
+        lines = out.splitlines()
+        for i, l in enumerate(lines):
+            if "0x1618" in l or "0x1209" in l:
+                return "\n".join(lines[max(0, i - 4):i + 16])
+    return "camera not in system_profiler output"
+
+
+def firmware_bytes(path=FIRMWARE) -> bytes:
+    d = {k: v for k, v in P.IntelHex(str(path)).todict().items() if isinstance(k, int)}
+    top = max(d) + 1
+    if top > 0x3E00:
+        raise SystemExit("firmware reaches 0x%04X: it would overwrite the starter" % top)
+    return bytes(d.get(a, 0) for a in range(top))
+
+
+def bare_loader() -> bool:
+    """1618:0940 is on the bus as the FX2's own loader (vendor-class interfaces), not as
+    the starter or the diagnostic (audio class): only then may it get 0xA0."""
+    classes = camera_interface_classes()
+    return bool(classes) and all(c == 255 for c in classes)
+
+
+def step_load() -> dict:
+    ids = P.list_ids()
+    if P.STOCK not in ids or not bare_loader():
+        emit("load", {"ok": False, "ids": [f"{v:04x}:{p:04x}" for v, p in ids],
+                      "interface_classes": camera_interface_classes(),
+                      "note": "not a stock camera: unplug it for at least 30 s and plug it back in"})
+        raise SystemExit(1)
+    before = midi_ports()
+    hexfile = OUT / "starter-ram.hex"
+    hexfile.write_text(mkc2.to_ihx(mkc2.ram_image(STARTER.read_text())))
+    r = P.load_firmware(hexfile, loader=P.STOCK)
+    gone = P.wait_gone(P.STOCK, 3)
+    back = P.wait_for([P.STOCK], 10)
+    ports = before
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < 15:
+        ports = midi_ports()
+        if set(ports) - set(before):
+            break
+        time.sleep(0.5)
+    new = sorted(set(ports) - set(before))
+    res = {"ok": bool(back) and bool(new), "load": r, "left_bus_after_s": gone,
+           "back_as_1618_0940": back, "midi_ports_before": before, "new_midi_ports": new,
+           "macos_usb_view": usb_view()}
+    emit("load", res)
+    return res
+
+
+def step_send(port: str | None = None) -> dict:
+    import rtmidi
+    fw = firmware_bytes()
+    ports = midi_ports()
+    if port is None:
+        cands = [p for p in ports if "IAC" not in p and "Network" not in p]
+        if len(cands) != 1:
+            emit("send", {"ok": False, "ports": ports, "note": "pass --port: which one is the camera?"})
+            raise SystemExit(1)
+        port = cands[0]
+    msgs = mkc2.midi_messages(fw)           # one pitch bend a byte, then the checked go
+    out = rtmidi.MidiOut()
+    out.open_port(ports.index(port))
+    t0 = time.monotonic()
+    for i, m in enumerate(msgs[:-1]):
+        out.send_message(m)
+        if i % 256 == 255:
+            time.sleep(0.005)
+    t_send = time.monotonic() - t0
+    time.sleep(1.0)
+    # No 0xA0 read of RAM here: nothing sends 0xA0 to a running program (hw rule, Dec 8).
+    # `diag` shows what arrives.
+    out.send_message(msgs[-1])
+    up = P.wait_for([P.OPENPOLE], 10)
+    del out
+    res = {"ok": bool(up), "port": port, "bytes": len(fw), "messages": len(msgs),
+           "go": bytes(msgs[-1]).hex(" "),
+           "send_s": round(t_send, 3), "rate_bytes_per_s": round(len(fw) / t_send),
+           "openpole_up_after_s": up and round(up[1], 2)}
+    if up:
+        time.sleep(0.5)
+        cam = P.Camera(ids=(P.OPENPOLE,))
+        d2 = cam.d2()
+        cam.close()
+        res.update({"d2_eeprom_10": d2["eeprom_10"], "d2_guid": d2["guid"], "usb_speed": d2["usb_speed"]})
+    res["macos_usb_view"] = usb_view()
+    emit("send", res)
+    return res
+
+
+def step_eeprom() -> dict:
+    ids = P.list_ids()
+    loaded = None
+    if P.OPENPOLE not in ids:
+        if P.STOCK not in ids or not bare_loader():
+            emit("eeprom", {"ok": False, "interface_classes": camera_interface_classes(),
+                            "note": "neither OpenPole nor a stock camera on the bus: unplug "
+                                    "it for at least 30 s and plug it back in"})
+            raise SystemExit(1)
+        loaded = P.load_firmware(FIRMWARE, loader=P.STOCK)
+        if not P.wait_for([P.OPENPOLE], 10):
+            emit("eeprom", {"ok": False, "load": loaded, "note": "OpenPole did not come up"})
+            raise SystemExit(1)
+        time.sleep(0.5)
+    cam = P.Camera(ids=(P.OPENPOLE,))
+    full = b"".join(cam.eeprom(o, 64) for o in range(0, 256, 64))
+    again = b"".join(cam.eeprom(o, 64) for o in range(0, 256, 64))
+    across = cam.eeprom(0xF0, 32)              # reads past 0xFF
+    d2 = cam.d2()
+    cam.close()
+    if full[0x80:] == full[:0x80]:
+        size = "128 bytes (0x80-0xFF repeat 0x00-0x7F): too small for the starter"
+    elif across[16:] == full[:16]:
+        size = "256 bytes (a read past 0xFF wraps to 0x00)"
+    else:
+        size = "more than 256 bytes (a read past 0xFF does not wrap)"
+    name = OUT / f"eeprom_full_{time.strftime('%Y%m%d-%H%M%S')}.bin"
+    name.write_bytes(full)
+    res = {"ok": full == again, "reads_agree": full == again, "size": size, "backup": str(name),
+           "loaded_openpole_with_a0": loaded,
+           "d2_matches_eeprom": d2["eeprom_10"] == full[0x10:0x12].hex() and d2["guid"] == full[0x18:0x28].hex(),
+           "across_0xFF": across.hex(" "),
+           "hex": [f"{i:02x}: {full[i:i + 16].hex(' ')}" for i in range(0, 256, 16)]}
+    emit("eeprom", res)
+    return res
+
+
+def step_watch(seconds: float):
+    """Print every change in the camera's USB ID, with times, for `seconds`; for 1618:0940
+    also its interface classes (255: the chip's own loader, 1: the starter)."""
+    last = None
+    t0 = time.monotonic()
+    seen = []
+    while time.monotonic() - t0 < seconds:
+        try:
+            with P.usb1.USBContext() as c:      # fresh each time: macOS caches the list
+                ids = sorted(f"{d.getVendorID():04x}:{d.getProductID():04x}"
+                             for d in c.getDeviceIterator(skip_on_error=True)
+                             if d.getVendorID() in (0x1618, 0x1718, 0x1209, 0x04B4))
+            if "1618:0940" in ids:
+                ids.append(f"classes {camera_interface_classes()}")
+        except Exception as e:  # noqa: BLE001
+            ids = [f"error: {e!r}"]
+        if ids != last:
+            seen.append((round(time.monotonic() - t0, 2), ids))
+            print(f"{time.strftime('%H:%M:%S')} +{seen[-1][0]:7.2f} s  {ids or 'nothing'}", flush=True)
+            last = ids
+        time.sleep(0.1)
+    emit("watch", {"changes": seen})
+
+
+def step_check() -> dict:
+    """What the camera is right now. stock: the chip's own loader, ready for 0xA0."""
+    classes = camera_interface_classes()
+    res = {"ids": [f"{v:04x}:{p:04x}" for v, p in P.list_ids()],
+           "interface_classes": classes,
+           "stock": bool(classes) and all(c == 255 for c in classes),
+           "starter": bool(classes) and all(c == 1 for c in classes),
+           "midi_ports": midi_ports(), "macos_usb_view": usb_view()}
+    emit("check", res)
+    return res
+
+
+# --- the diagnostic starter -------------------------------------------------------------
+
+class BusWatch(threading.Thread):
+    """USB ID changes, with times, in the background (a fresh libusb context each look)."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.t0 = time.monotonic()
+        self.changes: list[tuple[float, list[str]]] = []
+        self._stop_ev = threading.Event()
+
+    def run(self):
+        last = None
+        while not self._stop_ev.is_set():
+            try:
+                with P.usb1.USBContext() as c:
+                    ids = sorted(f"{d.getVendorID():04x}:{d.getProductID():04x}"
+                                 for d in c.getDeviceIterator(skip_on_error=True)
+                                 if d.getVendorID() in (0x1618, 0x1718, 0x1209, 0x04B4))
+            except Exception as e:  # noqa: BLE001
+                ids = [f"error: {e!r}"]
+            if ids != last:
+                self.changes.append((round(time.monotonic() - self.t0, 2), ids))
+                last = ids
+            time.sleep(0.1)
+
+    def stop(self) -> list:
+        self._stop_ev.set()
+        self.join(2)
+        return self.changes
+
+
+def camera_interface_classes() -> list[int] | None:
+    """Interface classes of the 1618:0940 device, all alternate settings: all 255 for the bare
+    FX2 loader, [1, 1] (audio) for the starter or the diagnostic. None if it is not on the bus."""
+    with P.usb1.USBContext() as c:
+        for d in c.getDeviceIterator(skip_on_error=True):
+            if (d.getVendorID(), d.getProductID()) == P.STOCK:
+                return [s.getClass() for cfg in d.iterConfigurations()
+                        for i in cfg.iterInterfaces() for s in i.iterSettings()][:4]
+    return None
+
+
+class DiagDevice:
+    """The two vendor requests of the running diagnostic, reopening after a re-enumeration."""
+
+    def __init__(self):
+        self.ctx = None
+        self.h = None
+
+    def close(self):
+        for x in (self.h, self.ctx):
+            try:
+                if x is not None:
+                    x.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self.h = self.ctx = None
+
+    def _open(self):
+        self.close()
+        self.ctx = P.usb1.USBContext()
+        self.h = self.ctx.openByVendorIDAndProductID(*P.STOCK)
+        if self.h is None:
+            raise IOError("1618:0940 is not on the bus")
+
+    def _retry(self, fn):
+        err = None
+        for _ in range(10):
+            try:
+                if self.h is None:
+                    self._open()
+                return fn(self.h)
+            except Exception as e:  # noqa: BLE001
+                err = e
+                self.close()
+                time.sleep(0.5)
+        raise IOError(f"the diagnostic did not answer: {err!r}")
+
+    def peek(self, addr: int, n: int) -> bytes:
+        return bytes(self._retry(lambda h: h.controlRead(0xC0, D.PEEK, addr, 0, n, timeout=1000)))
+
+    def mark(self, mode: int, flags: int):
+        self._retry(lambda h: h.controlWrite(0x40, D.MARK, mode, flags, b"", timeout=1000))
+        time.sleep(0.05)
+
+
+def camera_port(before: list[str], timeout_s: float = 15) -> str | None:
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout_s:
+        new = sorted(set(midi_ports()) - set(before))
+        if new:
+            return new[0]
+        time.sleep(0.5)
+    return None
+
+
+def step_diag(port: str | None, phases: list[str], idle_s: float) -> dict:
+    import rtmidi
+    ids = P.list_ids()
+    classes = camera_interface_classes()
+    if P.STOCK not in ids or not bare_loader():
+        emit("diag", {"ok": False, "ids": [f"{v:04x}:{p:04x}" for v, p in ids],
+                      "interface_classes": classes,
+                      "note": "not a stock camera: unplug it for at least 30 s and plug it back in"})
+        raise SystemExit(1)
+    fw = firmware_bytes()
+    watch = BusWatch()
+    watch.start()
+    before = midi_ports()
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    full: dict = {"step": "starter-diag", "time": ts, "phases": phases, "idle_s": idle_s}
+    res: dict = {}
+    dev = DiagDevice()
+    try:
+        full["load"] = P.load_firmware(DIAG, loader=P.STOCK)
+        full["left_bus_after_s"] = P.wait_gone(P.STOCK, 3)
+        full["back_after_s"] = P.wait_for([P.STOCK], 10)
+        port = port or camera_port(before)
+        full["port"] = port
+        full["midi_ports"] = midi_ports()
+        full["interface_classes"] = camera_interface_classes()
+        if port is None:
+            raise RuntimeError("no new CoreMIDI port appeared for the camera")
+        state = {"out": None}
+
+        def send(messages):
+            for attempt in range(2):
+                try:
+                    if state["out"] is None:
+                        ports = midi_ports()
+                        o = rtmidi.MidiOut()
+                        o.open_port(ports.index(port))
+                        state["out"] = o
+                    for i, m in enumerate(messages):
+                        state["out"].send_message(m)
+                        if i % 256 == 255:
+                            time.sleep(0.005)
+                    return
+                except Exception as e:  # noqa: BLE001
+                    print(f"diag: MIDI send failed ({e!r}); reopening the port", flush=True)
+                    state["out"] = None
+                    time.sleep(1.0)
+            raise RuntimeError("could not send to the camera's MIDI port")
+
+        D.run(dev.peek, dev.mark, send, time.sleep, fw, phases=phases, idle_s=idle_s,
+              note=lambda s: print(s, flush=True), res=res)
+        full["ok"] = True
+    except Exception as e:  # noqa: BLE001
+        full["ok"] = False
+        full["error"] = repr(e)
+    finally:
+        dev.close()
+        full["bus_changes"] = watch.stop()
+        full["macos_usb_view"] = usb_view()
+    full.update(res)
+    path = OUT / f"diag_{ts}.json"
+    path.write_text(json.dumps(full, indent=1, default=str))
+    short = {k: full[k] for k in ("ok", "error", "load", "left_bus_after_s", "back_after_s", "port",
+                                  "midi_ports", "interface_classes") if k in full}
+    short["record"] = str(path)
+    if "snapshot" in res:
+        short["snapshot"] = res["snapshot"]
+        short["at_start"] = D.summary(res["at_start"])
+    for ph in phases:
+        if ph in res:
+            sm = D.summary(res[ph])
+            if "compare" in res[ph]:
+                sm["compare"] = res[ph]["compare"]
+                sm["after_go"] = res[ph]["after_go"]
+            short[ph] = sm
+    short["bus_changes"] = full["bus_changes"][:40]
+    short["note"] = "the diagnostic is still running: unplug the camera for at least 30 s"
+    emit("diag", short)
+    return short
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("step", choices=["all", "load", "send", "eeprom", "watch", "check", "diag"])
+    ap.add_argument("--port", help="CoreMIDI destination name for 'send' and 'diag'")
+    ap.add_argument("-s", "--seconds", type=float, default=60)
+    ap.add_argument("--phases", default=",".join(D.PHASES),
+                    help="diag: the phases to run, in order (default: all)")
+    ap.add_argument("--idle", type=float, default=20, help="diag: seconds of the idle phase")
+    a = ap.parse_args()
+    if a.step in ("load", "all"):
+        r = step_load()
+        if not r["ok"] and a.step == "all":
+            raise SystemExit(1)
+    if a.step in ("send", "all"):
+        step_send(a.port)
+    if a.step in ("eeprom", "all"):
+        step_eeprom()
+    if a.step == "watch":
+        step_watch(a.seconds)
+    if a.step == "check":
+        step_check()
+    if a.step == "diag":
+        step_diag(a.port, [p for p in a.phases.split(",") if p], a.idle)
+
+
+if __name__ == "__main__":
+    main()

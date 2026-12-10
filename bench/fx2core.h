@@ -122,6 +122,14 @@ typedef struct {
     uint32_t fifo_pending;    /* pixel bytes in the partially filled packet */
     int fifo_naked;           /* FIFORESET NAKALL */
 
+    /* EP2 as a host-to-device (OUT) endpoint, modelled only when the bench asks for it
+     * (fx2_setv 20). Buffer ownership follows TRM 8.6.2: after power-on every buffer is
+     * the CPU's (EP2CS 0x28, EP2468STAT 0x5A) and each EP2BCL write hands one back. */
+    int ep2out_model;
+    int ep2out_cpu;           /* buffers holding a packet for the CPU */
+    int ep2out_armed;         /* buffers armed for the host */
+    int ep2out_bad_skips;     /* EP2BCL writes with no buffer to hand back */
+
     /* event ring */
     fx2_event ev[EVQ];
     uint32_t ev_head, ev_tail;
