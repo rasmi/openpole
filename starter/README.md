@@ -115,16 +115,16 @@ gives 0x06, and the starter relies on that.
   the last one stopped. An app must not send a second load without one.
 - Every power-up starts the starter. A host that does nothing leaves the camera as a
   MIDI device.
-- Short unplugs. hw/INCIDENT-2026-12-09.md shows a ~3 s unplug can leave the FX2 without a
-  clean power-on reset and with its RAM scrambled. With stock, the CPU is held in reset
-  and the chip's built-in USB device still answers. With the starter the CPU always runs,
-  so after such an unplug the camera might answer nothing, not even 0xA0, until a long
-  unplug. That would hit QHY's software too. On the camera it does (below). PARK = 1
-  (`make starter-park`, RAM only for now) is the fix being tried: on a USB suspend after
-  high-speed enumeration, which is what a pulled cable looks like 3 ms later, the starter
-  clears RENUM so that the chip's own USB device answers the next enumeration, as on a
-  stock camera. It does not fit the 256-byte image yet (it adds 19 bytes), and a
-  genuine host suspend would also end the MIDI device.
+- Short unplugs. A short unplug (under about 20-30 s) does not give the FX2 a clean
+  power-on reset: RAM is scrambled to a degree that grows with the time out, the chip's
+  registers keep their values, and the CPU runs on. With RENUM = 0 at the replug the
+  chip's own USB device answers and the camera comes back as stock; with RENUM = 1 (the
+  starter, OpenPole, QHY's firmware) it is stuck until unplugged for 30 s. So a quick
+  replug before the app has loaded OpenPole now needs the 30 s unplug too, as one after
+  it already does. Parking (clearing RENUM when the SOFs stop, and pointing 0x0000 at a
+  park) came back 1 of 2 from RAM and would add about 50 bytes; it is not used. Notes:
+  hw/INCIDENT-2026-12-10.md on main. The RAM-test variants (PARK, PARKSOF, PARKVEC,
+  `make starter-park` and so on) stay for reference.
 - The starter does not bound the load address: an image of 0x3E00 bytes or more would
   overwrite it while it runs. The app must check the size.
 - After the second SKIP write, USBIRQ is read 2 CPU cycles later where the TRM's sync
@@ -188,16 +188,8 @@ and paced mode matches the starter. Small packets cost it about twice the starte
 3. Done: the diagnostic, and this version's protocol to match.
 4. Done: this version from RAM on a Mac (above).
 5. The same from an iPhone or iPad test app.
-6. Done, failed: a short unplug (about 3 s) with the starter running from RAM (above).
-   PARK = 1 (park on SUSP) failed the same way after 5.3 s out. Controls with USB left
-   to the chip (RENUM = 0) and the CPU running came back as stock 3 times out of 3
-   (3.7, 4.4 and 1.8 s out), though RAM was scrambled and the CPU ran garbage (`spin`,
-   `probe`). So RENUM must be 0 when the power comes back. PARKSOF = 1, which parks
-   about 0.4 ms after the SOFs stop, failed 2 of 2 (2.57 s: no attach at all; 3.01 s:
-   the usual descriptor timeouts). But in these RAM tests 0x0000 jumps to the shim, which
-   sets RENUM and reconnects: if the CPU restarts at 0x0000 after a short unplug, it undoes
-   any park. Next: PARKVEC = 1, which points 0x0000 at a park once the starter runs
-   (`starter_try.py load --parkvec`). Notes: hw/INCIDENT-2026-12-10.md on main.
+6. Done: short unplugs (above, Known limits). Not fixable in the starter; the app tells
+   the user to unplug for 30 s if the camera does not appear.
 7. Only after those, and with the owner's go-ahead: write the image to the EEPROM. Write
    and read back everything else first, and change byte 0 from C0 to C2 last, so a failed
    write leaves a camera that still boots as stock.
