@@ -96,6 +96,16 @@ $(BUILD)/starter-park.ihx: starter/starter.asm
 	sdas8051 -plosgff $(BUILD)/park/starter-park.rel $(BUILD)/park/starter-park.asm
 	sdld -i $@ $(BUILD)/park/starter-park.rel
 
+# The unplug-timing probe (starter/probe.c), for RAM only: hw/starter_try.py probe loads it.
+starter-probe: $(BUILD)/starter-probe.ihx
+
+$(BUILD)/starter-probe.ihx: starter/probe.c
+	@mkdir -p $(BUILD)/probe
+	sdcc -mmcs51 --model-small --std-sdcc99 --opt-code-size --iram-size 0x100 \
+		--code-loc 0x0000 --code-size 0x0E00 --xram-loc 0x0F00 --xram-size 0x100 \
+		-o $(BUILD)/probe/starter-probe.ihx $<
+	cp $(BUILD)/probe/starter-probe.ihx $@
+
 # Its diagnostic version, for RAM only (starter/diag.c): hw/starter_try.py diag loads it.
 starter-diag: $(BUILD)/starter-diag.ihx
 
@@ -106,10 +116,11 @@ $(BUILD)/starter-diag.ihx: starter/diag.c
 		-o $(BUILD)/diag/starter-diag.ihx $<
 	cp $(BUILD)/diag/starter-diag.ihx $@
 
-test: $(BUILD)/openpole.hex $(BUILD)/starter.ihx $(BUILD)/starter-park.ihx $(BUILD)/starter-diag.ihx
+test: $(BUILD)/openpole.hex $(BUILD)/starter.ihx $(BUILD)/starter-park.ihx $(BUILD)/starter-probe.ihx \
+		$(BUILD)/starter-diag.ihx
 	python3 -m pytest tests --firmware $(BUILD)/openpole.hex
 
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all debug starter starter-park starter-diag test clean FORCE
+.PHONY: all debug starter starter-park starter-probe starter-diag test clean FORCE
