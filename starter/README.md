@@ -110,10 +110,11 @@ gives 0x06, and the starter relies on that.
 
 1. Read the whole EEPROM read-only and keep the copy: it is the way back to stock, and
    it shows the part's size.
-2. Run the starter from RAM on a Mac, with no EEPROM write: load it with 0xA0 behind a
-   small test-only shim that sets RENUM and reconnects (a C2 boot sets RENUM itself),
-   then check that macOS shows a MIDI destination and that sending OpenPole through
-   CoreMIDI starts it.
+2. Run the starter from RAM on a Mac, with no EEPROM write: `python hw/starter_try.py all`.
+   It loads the starter with 0xA0 behind a small shim that sets RENUM and reconnects (a
+   C2 boot sets RENUM itself; `mkc2.py --ram-hex`, checked on the bench too), checks
+   that macOS shows a MIDI destination, sends OpenPole through CoreMIDI, checks RAM, starts
+   it, and then backs up the EEPROM.
 3. The same from an iPhone or iPad test app.
 4. Test short unplugs (about 3 s) with the starter running from RAM: the camera must still
    come back.

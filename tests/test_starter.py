@@ -239,3 +239,25 @@ def test_android_load_sequence_over_the_running_starter(image, firmware, profile
     assert wait_renumerated(b, dc), "the firmware did not re-enumerate"
     dev = b.descriptors["device"]
     assert struct.unpack_from("<HH", dev, 8) == (profile.vid, profile.pid)
+
+
+# --- trying it on a camera without writing the EEPROM -------------------------------------
+
+def test_ram_run_brings_up_the_starter(starter_ihx, firmware, profile):
+    """mkc2 --ram-hex: a stock camera gets the starter by 0xA0 into RAM; on release the
+    shim sets RENUM and reconnects, and the starter then works as after a C2 boot."""
+    b = F.Bench(mkc2.ram_image(starter_ihx), eeprom=STOCK)
+    for a in range(0xF000, 0xF400):
+        b.x[a] = (a * 37) & 0xFF                  # undefined at power-on
+    b.x[0xE690], b.x[0xE691] = 0x02, 0x00
+    b.L.fx2_setv(b.m, 20, 1)                      # EP2 OUT, both buffers the CPU's
+    d = b.power_on()
+    assert struct.unpack_from("<HH", d["device"], 8) == (0x1618, 0x0940)
+    assert [x[5:7] for x in descriptors(d["config"]) if x[1] == 4] == [b"\x01\x01", b"\x01\x03"]
+    fw = firmware_bytes(firmware)
+    send_midi(b, midi_stream(fw))
+    assert bytes(b.x[a] for a in range(len(fw))) == fw
+    dc = b.disconnect_count
+    assert b.ep2_out(GO)
+    assert wait_renumerated(b, dc)
+    assert struct.unpack_from("<HH", b.descriptors["device"], 8) == (profile.vid, profile.pid)

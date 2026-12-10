@@ -2,10 +2,15 @@
 """mkc2: build the MIDI starter's boot EEPROM image (starter/README.md).
 
     python3 starter/mkc2.py build/starter.ihx --eeprom camera-eeprom.bin -o starter-eeprom.bin
+    python3 starter/mkc2.py build/starter.ihx --ram-hex starter-ram.hex
 
 camera-eeprom.bin is a read of the camera's own EEPROM (at least its first 0x28 bytes).
 The image keeps that EEPROM's USB ID and its bytes 0x10-0x27 (model, sub-model, GUID)
 at the same offsets. This only builds a file: nothing here writes to a camera.
+
+--ram-hex instead writes a RAM image for trying the starter without touching the
+EEPROM: loaded with 0xA0 into a stock camera and released, a small shim at 0x3F00 does
+what a C2 boot does for the starter (RENUM=1, then a reconnect) and jumps to it.
 """
 from __future__ import annotations
 
@@ -82,13 +87,74 @@ def build(starter_ihx: str, original: bytes, size: int = EEPROM_SIZE) -> bytes:
     return bytes(image)
 
 
+SHIM_BASE = 0x3F00
+
+
+def shim(start: int) -> bytes:
+    """Stands in for the C2 boot when the starter is loaded into RAM with 0xA0."""
+    return bytes([
+        0x90, 0xE6, 0x80,                   # mov  dptr,#USBCS
+        0x74, 0x0A,                         # mov  a,#(DISCON|RENUM)
+        0xF0,                               # movx @dptr,a       off the bus; firmware answers
+        0x7E, 200,                          # mov  r6,#200
+        0x7F, 250,                          # 1$: mov r7,#250
+        0xDF, 0xFE,                         # 2$: djnz r7,2$     about 50 ms at 12 MHz
+        0xDE, 0xFA,                         # djnz r6,1$
+        0x74, 0x02,                         # mov  a,#RENUM
+        0xF0,                               # movx @dptr,a       back on the bus
+        0x02, start >> 8, start & 0xFF,     # ljmp start
+    ])
+
+
+def ram_image(starter_ihx: str) -> dict[int, int]:
+    """The starter as RAM contents for a 0xA0 load, with the shim as reset vector."""
+    mem = read_ihx(starter_ihx)
+    if [a for a in mem if a < 0x100] != [0, 1, 2] or mem[0] != 0x02:
+        raise ValueError("expected exactly 'ljmp start' at 0x0000")
+    if any(a >= SHIM_BASE for a in mem):
+        raise ValueError("the starter reaches the shim at 0x%04X" % SHIM_BASE)
+    start = (mem[1] << 8) | mem[2]
+    for i, v in enumerate(shim(start)):
+        mem[SHIM_BASE + i] = v
+    mem[1], mem[2] = SHIM_BASE >> 8, SHIM_BASE & 0xFF
+    return mem
+
+
+def to_ihx(mem: dict[int, int]) -> str:
+    lines = []
+    addrs = sorted(mem)
+    i = 0
+    while i < len(addrs):
+        a = addrs[i]
+        row = [mem[a]]
+        while i + len(row) < len(addrs) and addrs[i + len(row)] == a + len(row) and len(row) < 16:
+            row.append(mem[a + len(row)])
+        rec = bytes([len(row), a >> 8, a & 0xFF, 0]) + bytes(row)
+        lines.append(":" + (rec + bytes([(-sum(rec)) & 0xFF])).hex().upper())
+        i += len(row)
+    lines.append(":00000001FF")
+    return "\n".join(lines) + "\n"
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("ihx", help="assembled starter (build/starter.ihx)")
-    ap.add_argument("--eeprom", required=True, help="read of the camera's EEPROM")
-    ap.add_argument("-o", "--output", required=True)
+    ap.add_argument("--eeprom", help="read of the camera's EEPROM")
+    ap.add_argument("-o", "--output")
+    ap.add_argument("--ram-hex", help="write a RAM image for a 0xA0 load instead (no EEPROM image)")
     ap.add_argument("--size", type=int, default=EEPROM_SIZE, help="EEPROM size in bytes (default 256)")
     a = ap.parse_args(argv)
+    if a.ram_hex:
+        try:
+            mem = ram_image(Path(a.ihx).read_text())
+        except ValueError as e:
+            print("mkc2: " + str(e), file=sys.stderr)
+            return 1
+        Path(a.ram_hex).write_text(to_ihx(mem))
+        print("%s: %d bytes of RAM, shim at 0x%04X" % (a.ram_hex, len(mem), SHIM_BASE))
+        return 0
+    if not (a.eeprom and a.output):
+        ap.error("--eeprom and -o are needed for an EEPROM image")
     try:
         image = build(Path(a.ihx).read_text(), Path(a.eeprom).read_bytes(), a.size)
     except ValueError as e:
