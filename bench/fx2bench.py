@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import random
 import struct
 import subprocess
 from dataclasses import dataclass, field
@@ -37,6 +38,7 @@ EV_PORT, EV_CPUCS, EV_XREG, EV_EP2PKT, EV_PIXPKT, EV_PIXDROP, EV_FRAME_START, \
 A_EP0BCL, A_EP0CS, A_SUDPTR, A_EP1INBC, A_EP1OUTBC, A_USBCS, A_HALT, A_EP2 = \
     0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80
 A_HSNAK = 0x100
+A_EP2OUT = 0x200
 
 
 class Event(ctypes.Structure):
@@ -120,6 +122,36 @@ def load_hex(path) -> dict[int, int]:
         elif typ == 1:
             break
     return mem
+
+
+def c2_image(eeprom: bytes) -> dict[int, int]:
+    """The RAM contents a 'C2 Load' writes from a boot EEPROM (TRM 3.4.3): records of a
+    10-bit length and a start address, then data, ending with the single-byte load of 0x00
+    into CPUCS (80 01 E6 00 00). Raises ValueError on anything the chip would not load."""
+    e = bytes(eeprom)
+    if len(e) < 8 or e[0] != 0xC2:
+        raise ValueError("not a C2 image")
+    mem: dict[int, int] = {}
+    i = 8
+    while True:
+        if i + 4 > len(e):
+            raise ValueError("records run past the end of the EEPROM")
+        last = bool(e[i] & 0x80)
+        n = ((e[i] & 0x03) << 8) | e[i + 1]
+        addr = (e[i + 2] << 8) | e[i + 3]
+        data = e[i + 4:i + 4 + n]
+        if len(data) != n:
+            raise ValueError("record at EEPROM 0x%02X runs past the end" % i)
+        if last:
+            if (n, addr, data) != (1, 0xE600, b"\x00"):
+                raise ValueError("the last record must load 0x00 into CPUCS")
+            return mem
+        for k, v in enumerate(data):
+            a = addr + k
+            if not (a < 0x4000 or 0xE000 <= a < 0xE200):
+                raise ValueError("record loads 0x%04X, outside the RAM a C2 load can reach" % a)
+            mem[a] = v
+        i += 4 + n
 
 
 # ----------------------------------------------------------------------------
@@ -342,7 +374,7 @@ class Bench:
         self.x = L.fx2_xmem(self.m)
         self.iram = L.fx2_iram(self.m)
         self.sfr = L.fx2_sfrmem(self.m)
-        self.image = load_hex(hexfile)
+        self.image = dict(hexfile) if isinstance(hexfile, dict) else load_hex(hexfile)
         for a, v in self.image.items():
             if a < 0x10000:
                 self.x[a] = v
@@ -365,6 +397,7 @@ class Bench:
         self.pix_dropped = 0
         self.uart = bytearray()
         self.ep1_in_queue: list[bytes] = []
+        self.ep2_out_queue: list[bytes] = []   # host packets in CPU-owned EP2 buffers behind the current one
         self.ep1in_snapshot: Optional[bytes] = None
         self.usb_connected = True         # enumerated as the bare FX2 loader
         self.renum = False
@@ -388,6 +421,41 @@ class Bench:
         if self.m:
             self.L.fx2_free(self.m)
             self.m = None
+
+    @classmethod
+    def c2_boot(cls, eeprom: bytes, *, sensor_regs: Optional[dict[int, int]] = None,
+                speed: str = "high", seed: int = 1) -> "Bench":
+        """Power on with a 'C2 Load' boot EEPROM (TRM 3.4.3): the core copies the records into
+        RAM, sets RENUM=1 and starts the CPU at 0x0000; it connects unless the configuration
+        byte has DISCON set. RAM the load does not write, the EP2 buffers and their byte
+        counts, and the 8051's internal RAM are undefined after power-on: the bench fills
+        them with random bytes. EP2 is OUT after reset (EP2CFG 0xA2) with both buffers
+        belonging to the CPU (EP2CS 0x28), so the EP2 OUT model starts in that state.
+        Nothing runs until the host does something (bus_reset, enumerate, run_*)."""
+        mem = c2_image(eeprom)
+        b = cls(mem, eeprom=eeprom, sensor_regs=sensor_regs, speed=speed)
+        rnd = random.Random(seed)
+        for a in list(range(0x4000)) + list(range(0xE000, 0xE200)):
+            if a not in mem:
+                b.x[a] = rnd.randrange(256)
+        for a in range(0xF000, 0xF400):
+            b.x[a] = rnd.randrange(256)
+        b.x[0xE690] = rnd.randrange(8)
+        b.x[0xE691] = rnd.randrange(256)
+        b.x[0xE740] = rnd.randrange(256)
+        b.x[0xE741] = rnd.randrange(256)
+        b.x[0xE68A] = rnd.randrange(256)          # EP0BCH: undefined at power-on (TRM 8.6.1.2)
+        for a in range(8, 0x100):
+            b.iram[a] = rnd.randrange(256)
+        for a in range(8):
+            b.iram[a] = rnd.randrange(256)        # bank 0 registers too
+        b.x[0xE680] |= 0x02                       # RENUM
+        b.renum = True
+        b.L.fx2_setv(b.m, 20, 1)
+        if eeprom[7] & 0x40:
+            b.usb_connected = False
+            b.L.fx2_setv(b.m, 3, 0)
+        return b
 
     # --- time -------------------------------------------------------------
     def now_us(self) -> float:
@@ -537,6 +605,8 @@ class Bench:
             elif not discon and not self.usb_connected:
                 self.reconnect_pending = True
                 self._reconnect_at = self.L.fx2_wall(self.m) + 2 * 48_000
+        if reason & A_EP2OUT:
+            self._ep2_out_released()
         if reason & A_EP1INBC:
             n = self.x[0xE68F]
             self.ep1in_snapshot = bytes(self.x[0xE7C0 + i] for i in range(min(n, 64)))
@@ -748,6 +818,47 @@ class Bench:
         self.L.fx2_setv(self.m, 1, 0)
         self.L.fx2_irq(self.m, 0xE65F, 0x04)
         return data
+
+    # --- EP2 OUT (with the EP2 OUT model on: Bench.c2_boot) ----------------------
+    @property
+    def ep2_out_bad_releases(self) -> int:
+        """EP2BCL writes the firmware made with no EP2 buffer to hand back."""
+        return self.L.fx2_get(self.m, 23)
+
+    def ep2_out(self, data: bytes, timeout_ms: float = 100) -> bool:
+        """Send one bulk OUT packet to EP2, waiting (NAK) until a buffer is armed. The
+        packet becomes visible at EP2FIFOBUF (0xF000) when it is the oldest one the CPU
+        holds. Returns False if no buffer was armed within timeout_ms."""
+        data = bytes(data)
+        if not self.L.fx2_get(self.m, 20):
+            raise BenchError("EP2 OUT is not modelled on this bench (use Bench.c2_boot)")
+        if not 0 <= len(data) <= 512:
+            raise BenchError("EP2 OUT packets are 0-512 bytes")
+        ok = self.run_until(lambda: self.L.fx2_get(self.m, 22) > 0, timeout_ms, poll_us=20)
+        if not ok:
+            return False
+        self.run_us(1 + len(data) / 50)           # the packet's time on a high-speed bus
+        cpu = self.L.fx2_get(self.m, 21)
+        self.L.fx2_setv(self.m, 22, self.L.fx2_get(self.m, 22) - 1)
+        if cpu == 0:
+            self._ep2_out_present(data)
+        else:
+            self.ep2_out_queue.append(data)
+        self.L.fx2_setv(self.m, 21, cpu + 1)
+        self.L.fx2_irq(self.m, 0xE65F, 0x10)      # EPIRQ.EP2
+        return True
+
+    def _ep2_out_present(self, data: bytes):
+        for i, v in enumerate(data):
+            self.x[0xF000 + i] = v
+        self.x[0xE690] = len(data) >> 8
+        self.x[0xE691] = len(data) & 0xFF
+
+    def _ep2_out_released(self):
+        """The firmware wrote EP2BCL: its current buffer went back to the host. The next
+        buffer it holds, if any, becomes the one at 0xF000."""
+        if self.ep2_out_queue and self.L.fx2_get(self.m, 21) > 0:
+            self._ep2_out_present(self.ep2_out_queue.pop(0))
 
     # --- streams -------------------------------------------------------------
     def stream_mark(self) -> int:

@@ -115,6 +115,7 @@
 #define A_USBCS 0x20
 #define A_HALT 0x40
 #define A_EP2 0x80
+#define A_EP2OUT 0x200
 
 static uint8_t cyc_tab[256];
 static uint8_t len_tab[256];
@@ -394,6 +395,10 @@ static void aptr_inc(fx2_t *m, int n) {
     if (n == 2 && (setup & 4)) { uint16_t p = aptr(m, 2) + 1; SFR(S_APTR2H) = p >> 8; SFR(S_APTR2L) = p; }
 }
 
+/* EP2 configured as a valid OUT endpoint while the OUT model is on */
+static int ep2_out(fx2_t *m) { return m->ep2out_model && (m->x[X_EP2CFG] & 0xC0) == 0x80; }
+static int ep2_nbuf(fx2_t *m) { int b = m->x[X_EP2CFG] & 3; return b == 0 ? 4 : b == 3 ? 3 : 2; }
+
 static uint8_t sfr_read(fx2_t *m, uint8_t a) {
     switch (a) {
     case S_IOA: return port_value(m, 0);
@@ -408,7 +413,12 @@ static uint8_t sfr_read(fx2_t *m, uint8_t a) {
     }
     case S_EP01STAT:
         return (m->ep0_busy ? 1 : 0) | (m->ep1out_armed ? 0 : 0) | (m->ep1in_armed ? 4 : 0);
-    case S_EP2468STAT: return 0x01 | 0x04 | 0x10 | 0x40;    /* all FIFOs empty */
+    case S_EP2468STAT: {
+        uint8_t v = 0x01 | 0x04 | 0x10 | 0x40;                 /* all FIFOs empty */
+        if (ep2_out(m))
+            v = (v & ~0x03) | (m->ep2out_cpu == 0 ? 0x01 : 0) | (m->ep2out_cpu >= ep2_nbuf(m) ? 0x02 : 0);
+        return v;
+    }
     case S_EP24FIFOFLGS: return 0x22;
     case S_EP68FIFOFLGS: return 0x22;
     case S_XAUTODAT1: { uint8_t v = xread(m, aptr(m, 1)); aptr_inc(m, 1); return v; }
@@ -460,7 +470,11 @@ static uint8_t xread(fx2_t *m, uint16_t a) {
     case X_EP0CS: return (m->x[a] & 0x81) | (m->ep0_busy ? 2 : 0);
     case X_EP1OUTCS: return (m->x[a] & 1) | (m->ep1out_armed ? 2 : 0);
     case X_EP1INCS: return (m->x[a] & 1) | (m->ep1in_armed ? 2 : 0);
-    case X_EP2CS: return (m->x[a] & 1) | 0x04;
+    case X_EP2CS:
+        if (ep2_out(m))
+            return (m->x[a] & 1) | (m->ep2out_cpu == 0 ? 0x04 : 0) |
+                   (m->ep2out_cpu >= ep2_nbuf(m) ? 0x08 : 0) | ((m->ep2out_cpu & 7) << 4);
+        return (m->x[a] & 1) | 0x04;
     case X_EP2FIFOFLGS: return 0x02;
     case X_USBCS: return (m->x[a] & 0x0F) | (m->high_speed ? 0x80 : 0);
     case X_XAUTODAT1: { uint8_t v = xread(m, aptr(m, 1)); aptr_inc(m, 1); return v; }
@@ -534,6 +548,13 @@ static void xwrite(fx2_t *m, uint16_t a, uint8_t v) {
     case X_EP1OUTCS: case X_EP1INCS: case X_EP2CS: m->x[a] = (m->x[a] & ~1) | (v & 1); return;
     case X_EP2BCL: {
         m->x[a] = v;
+        if (ep2_out(m)) {
+            /* OUT: the CPU is done with its current buffer (SKIP or commit); it goes back to the host */
+            if (m->ep2out_cpu > 0) { m->ep2out_cpu--; m->ep2out_armed++; }
+            else m->ep2out_bad_skips++;
+            attn(m, A_EP2OUT, a);
+            return;
+        }
         uint32_t n = ((m->x[X_EP2BCH] & 7) << 8) | v;
         fx2_event *e = ev_push(m, EV_EP2PKT);
         if (e) { e->a = n; for (int i = 0; i < 16; i++) e->data[i] = m->x[0xF000 + i]; }
@@ -912,6 +933,7 @@ void fx2_reset(fx2_t *m) {
     SFR(S_IOA) = SFR(S_IOB) = SFR(S_IOC) = SFR(S_IOD) = SFR(S_IOE) = 0xFF;
     SFR(S_CKCON) = 0x01;
     SFR(S_MPAGE) = 0x00;
+    SFR(S_APTRSETUP) = 0x06;       /* both autopointers increment, APTREN=0 (TRM register summary) */
     memset(&m->x[0xE600], 0, 0x200);
     m->x[X_CPUCS] = 0x02;          /* 12 MHz, CLKOUT enabled */
     m->x[X_IFCONFIG] = 0x80;
@@ -976,6 +998,10 @@ int fx2_get(fx2_t *m, int what) {
     case 12: return m->attn_addr;
     case 13: return m->cpu_reset;
     case 14: return m->osc_off;
+    case 20: return m->ep2out_model;
+    case 21: return m->ep2out_cpu;
+    case 22: return m->ep2out_armed;
+    case 23: return m->ep2out_bad_skips;
     }
     return -1;
 }
@@ -998,6 +1024,11 @@ void fx2_setv(fx2_t *m, int what, int v) {
          * endpoints, RENUM and the address are kept. Leaving reset starts at 0. */
         if (m->cpu_reset && !v) { m->pc = 0; SFR(S_SP) = 0x07; SFR(S_IE) = 0; m->isr_level = 0; m->idle = 0; }
         m->cpu_reset = v; break;
+    case 20:
+        /* turn the EP2 OUT model on in its power-on state: every buffer is the CPU's */
+        m->ep2out_model = v; m->ep2out_cpu = v ? ep2_nbuf(m) : 0; m->ep2out_armed = 0; break;
+    case 21: m->ep2out_cpu = v; break;
+    case 22: m->ep2out_armed = v; break;
     }
 }
 void fx2_irq(fx2_t *m, int reg, int bits) { fx2_set_irq(m, reg, bits); }

@@ -1,0 +1,241 @@
+"""The MIDI starter (starter/README.md) on the bench.
+
+The starter is a C2-boot program for the camera's boot EEPROM. These tests boot the bench
+from the EEPROM image mkc2.py builds for a stock camera and check that it
+
+* fits the 256-byte EEPROM and leaves EEPROM 0x10-0x27 (model, GUID) as they were,
+* enumerates as a class-compliant USB MIDI device that keeps QHY's ID,
+* discards what the EP2 buffers hold at power-on instead of taking it for firmware,
+* takes the firmware under test as MIDI pitch-bend messages, then starts it,
+* still lets a host load firmware with the FX2's own 0xA0 request, as the Android app does.
+
+The starter is assembled from starter/starter.asm (sdas8051 and sdld, which come with SDCC).
+"""
+from __future__ import annotations
+
+import shutil
+import struct
+import subprocess
+import sys
+
+import pytest
+
+import fx2bench as F
+from pm import ROOT, LOADER_REQUEST, CPUCS_ADDR, Status
+
+sys.path.insert(0, str(ROOT / "starter"))
+import mkc2  # noqa: E402
+
+STARTER_BASE = 0x3E00
+STOCK = F.default_eeprom()          # QHY's header (C0, 1618:0940), model, GUID; 0xFF elsewhere
+GO = bytes([0x09, 0x90, 0x3C, 0x7F])   # any USB-MIDI event that is not a channel-1 pitch bend
+
+
+@pytest.fixture(scope="session")
+def starter_ihx(tmp_path_factory):
+    src = ROOT / "starter" / "starter.asm"
+    built = ROOT / "build" / "starter.ihx"
+    if built.exists() and built.stat().st_mtime >= src.stat().st_mtime:
+        return built.read_text()
+    if not (shutil.which("sdas8051") and shutil.which("sdld")):
+        pytest.skip("sdas8051/sdld (SDCC) not installed and build/starter.ihx not built")
+    d = tmp_path_factory.mktemp("starter")
+    subprocess.run(["sdas8051", "-plosgff", str(d / "starter.rel"), str(src)], check=True,
+                   capture_output=True)
+    subprocess.run(["sdld", "-i", str(d / "starter.ihx"), str(d / "starter.rel")], check=True,
+                   capture_output=True)
+    return (d / "starter.ihx").read_text()
+
+
+@pytest.fixture(scope="session")
+def image(starter_ihx):
+    return mkc2.build(starter_ihx, STOCK)
+
+
+def boot(image, seed=1) -> F.Bench:
+    """Power on with the starter in the EEPROM and let the host enumerate it."""
+    b = F.Bench.c2_boot(image, seed=seed)
+    b.bus_reset()
+    b.enumerate()
+    return b
+
+
+def firmware_bytes(path) -> bytes:
+    mem = F.load_hex(path)
+    top = max(mem) + 1
+    assert top <= STARTER_BASE, "the firmware would overwrite the starter while it loads"
+    return bytes(mem.get(a, 0) for a in range(top))
+
+
+def midi_stream(data: bytes) -> bytes:
+    """One USB-MIDI pitch-bend event per byte: CIN 0xE, status E0, bits 0-6, bit 7."""
+    return b"".join(bytes([0x0E, 0xE0, v & 0x7F, v >> 7]) for v in data)
+
+
+def send_midi(b: F.Bench, stream: bytes, sizes=(512,)) -> int:
+    """Send the stream as bulk OUT packets of the given sizes, in turn. Returns the count."""
+    i = k = 0
+    while i < len(stream):
+        n = sizes[k % len(sizes)]
+        assert b.ep2_out(stream[i:i + n], timeout_ms=50), "EP2 stopped taking packets at byte %d" % i
+        i += n
+        k += 1
+    assert b.run_until(lambda: b.L.fx2_get(b.m, 21) == 0, 50), "the CPU did not take the last packet"
+    return k
+
+
+def wait_renumerated(b: F.Bench, since: int, timeout_ms=3000) -> bool:
+    return b.run_until(lambda: b.disconnect_count > since and b.usb_connected and b.configured,
+                       timeout_ms)
+
+
+def descriptors(blob: bytes):
+    i = 0
+    while i < len(blob):
+        n = blob[i]
+        assert n >= 2, "zero-length descriptor at %d" % i
+        yield blob[i:i + n]
+        i += n
+
+
+# --- the image -----------------------------------------------------------------
+
+def test_image_fits_the_eeprom_and_keeps_model_and_guid(image):
+    assert len(image) <= 256
+    assert image[0] == 0xC2
+    assert image[1:7] == STOCK[1:7], "the header keeps QHY's VID/PID/DID"
+    assert image[0x10:0x28] == STOCK[0x10:0x28], "EEPROM 0x10-0x27 must not move"
+    mem = F.c2_image(image)
+    assert sorted(a for a in mem if a < STARTER_BASE) == [0, 1, 2], "only the reset vector below the starter"
+    assert max(mem) < 0x4000
+
+
+def test_image_builder_refuses_what_it_should_not_write(starter_ihx):
+    with pytest.raises(ValueError):
+        mkc2.build(starter_ihx, b"\xFF" * 256)            # not a C0/C2 EEPROM
+    with pytest.raises(ValueError):
+        mkc2.build(starter_ihx, STOCK, size=128)          # does not fit a 128-byte EEPROM
+    other = bytearray(STOCK)
+    other[3:5] = b"\x41\x09"                              # another product ID
+    with pytest.raises(ValueError):
+        mkc2.build(starter_ihx, bytes(other))
+
+
+# --- enumeration -----------------------------------------------------------------
+
+def test_enumerates_as_usb_midi_with_qhy_id(image):
+    b = boot(image)
+    d = b.descriptors
+    dev = d["device"]
+    assert len(dev) == 18
+    bcd_usb, cls, maxp0, vid, pid, ncfg = (struct.unpack_from("<H", dev, 2)[0], dev[4], dev[7],
+                                           *struct.unpack_from("<HH", dev, 8), dev[17])
+    assert (vid, pid) == (0x1618, 0x0940)
+    assert bcd_usb == 0x0200 and cls == 0 and maxp0 == 64 and ncfg == 1
+    cfg = d["config"]
+    assert struct.unpack_from("<H", cfg, 2)[0] == len(cfg)
+    assert b.configured
+
+    ds = list(descriptors(cfg))
+    ifaces = [x for x in ds if x[1] == 4]
+    assert [(x[2], x[5], x[6]) for x in ifaces] == [(0, 1, 1), (1, 1, 3)], \
+        "Audio Control interface 0 and MIDI Streaming interface 1 (USB MIDI 1.0, 4.1)"
+    ac_header = next(x for x in ds if x[1] == 0x24 and x[2] == 1 and x is ds[ds.index(ifaces[0]) + 1])
+    assert ac_header[7] == 1 and ac_header[8] == 1, "the AC header names the streaming interface"
+    eps = [x for x in ds if x[1] == 5]
+    assert len(eps) == 1
+    ep = eps[0]
+    assert ep[2] == 0x02 and ep[3] & 3 == 2 and struct.unpack_from("<H", ep, 4)[0] == 512, \
+        "EP2 OUT, bulk, 512 bytes (high speed)"
+    jacks = [x for x in ds if x[1] == 0x24 and x[2] == 2]
+    assert [(j[3], j[4]) for j in jacks] == [(1, 1)], "one embedded MIDI IN jack, ID 1"
+    cs_ep = ds[ds.index(ep) + 1]
+    assert cs_ep[1] == 0x25 and cs_ep[3] == 1 and cs_ep[4] == 1, "EP2 feeds jack 1"
+    ms_header = ds[ds.index(ifaces[1]) + 1]
+    assert ms_header[1] == 0x24 and ms_header[2] == 1
+    assert struct.unpack_from("<H", ms_header, 5)[0] == sum(
+        len(x) for x in ds[ds.index(ifaces[1]) + 1:]), "MS header total length"
+
+
+def test_standard_requests(image):
+    b = boot(image)
+    r = b.control(0x80, 0, 0, 0, 2)
+    assert r.ok and r.data == b"\x00\x00", "GET_STATUS(device): bus powered, no remote wakeup"
+    r = b.control(0x82, 0, 0, 0x02, 2)
+    assert r.ok and r.data == b"\x00\x00", "GET_STATUS(EP2): not halted"
+    assert b.control(0x01, 11, 0, 1).ok, "SET_INTERFACE(1, 0)"
+    assert b.control(0x02, 1, 0, 0x02).ok, "CLEAR_FEATURE(ENDPOINT_HALT)"
+    for dtype in (3, 6, 15):                      # strings (none), qualifier, BOS
+        assert b.get_descriptor(dtype, 0, 64, 0x0409 if dtype == 3 else 0).status == "stall"
+
+
+def test_power_on_buffers_are_not_taken_for_firmware(image):
+    for seed in (1, 2, 3):
+        b = F.Bench.c2_boot(image, seed=seed)
+        before = bytes(b.x[a] for a in range(3, 0x200))
+        b.bus_reset()
+        b.enumerate()
+        b.run_ms(20)
+        assert b.L.fx2_get(b.m, 21) == 0 and b.L.fx2_get(b.m, 22) == 2, "both EP2 buffers armed for the host"
+        assert b.ep2_out_bad_releases == 0
+        assert bytes(b.x[a] for a in range(3, 0x200)) == before, "nothing written below the starter"
+        assert b.L.fx2_pc(b.m) >= STARTER_BASE, "still in the starter"
+
+
+# --- loading over MIDI -------------------------------------------------------------
+
+@pytest.mark.parametrize("sizes", [(512,), (4, 508, 64, 256, 260, 124)], ids=["full", "mixed"])
+def test_midi_load_starts_the_firmware(image, firmware, profile, sizes):
+    b = boot(image)
+    fw = firmware_bytes(firmware)
+    t0 = b.now_us()
+    send_midi(b, midi_stream(fw), sizes)
+    load_ms = (b.now_us() - t0) / 1000
+    assert bytes(b.x[a] for a in range(len(fw))) == fw, "RAM holds the firmware"
+    assert b.L.fx2_pc(b.m) >= STARTER_BASE, "nothing runs before the go message"
+    dc = b.disconnect_count
+    assert b.ep2_out(GO)
+    assert wait_renumerated(b, dc), "the firmware did not re-enumerate"
+    dev = b.descriptors["device"]
+    assert struct.unpack_from("<HH", dev, 8) == (profile.vid, profile.pid)
+    assert b.ep2_out_bad_releases == 0
+    assert load_ms < 1000, "%d bytes took %.0f ms of emulated time" % (len(fw), load_ms)
+
+
+@pytest.mark.requires("d1")
+def test_midi_loaded_firmware_reads_the_kept_eeprom_bytes(image, firmware):
+    b = boot(image)
+    send_midi(b, midi_stream(firmware_bytes(firmware)))
+    assert b.ep2_out(GO)
+    assert wait_renumerated(b, 0)
+    r = b.control(0xC0, 0xD2, 0, 0, 64)
+    assert r.ok and len(r.data) == 64
+    s = Status(r.data)
+    assert s.eeprom_model == tuple(STOCK[0x10:0x12]) and s.guid == STOCK[0x18:0x28]
+
+
+# --- the FX2's own firmware load, while the starter runs -------------------------------
+
+def android_blocks(path, max_block=1024):
+    """The firmware in contiguous blocks of at most 1 KB, as PoleFaster's IntelHex.parse."""
+    mem = F.load_hex(path)
+    blocks: list[list] = []
+    for a in sorted(mem):
+        if blocks and a == blocks[-1][0] + len(blocks[-1][1]) and len(blocks[-1][1]) < max_block:
+            blocks[-1][1].append(mem[a])
+        else:
+            blocks.append([a, bytearray([mem[a]])])
+    return blocks
+
+
+def test_android_load_sequence_over_the_running_starter(image, firmware, profile):
+    """PoleFaster: 0xA0 CPUCS=1, the blocks, CPUCS=0, without claiming an interface."""
+    b = boot(image)
+    dc = b.disconnect_count
+    assert b.control(0x40, LOADER_REQUEST, CPUCS_ADDR, 0, b"\x01").ok
+    for addr, data in android_blocks(firmware):
+        assert b.control(0x40, LOADER_REQUEST, addr, 0, bytes(data)).ok
+    b.control(0x40, LOADER_REQUEST, CPUCS_ADDR, 0, b"\x00")
+    assert wait_renumerated(b, dc), "the firmware did not re-enumerate"
+    dev = b.descriptors["device"]
+    assert struct.unpack_from("<HH", dev, 8) == (profile.vid, profile.pid)

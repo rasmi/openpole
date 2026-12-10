@@ -66,6 +66,7 @@ build/
 *.cdb
 *.adb
 *.asm
+!starter/starter.asm
 
 # Python
 __pycache__/
