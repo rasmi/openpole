@@ -61,6 +61,11 @@ camera with no storage on its own.
   camera never reached ImageCaptureCore's clients. It had armed EP2 only before
   re-enumerating, with EP2BCL SKIP writes, under REVCTL ENH_PKT|DYN_OUT. It now resets the
   bulk FIFOs and arms EP2 with OUTPKTEND SKIP at start-up and at every SET_CONFIGURATION.
+- 2026-12-10, fixed version (3d3e6d7): ImageCaptureCore found the camera and opened a
+  session in under 0.1 s. 10 full frames (1280 x 960) through `requestSendPTPCommand`,
+  all complete with every packet counter right, 54 to 56 ms each (median 54.9 ms, about
+  22 MB/s). The sensor makes a frame every 129 ms. Unasked, macOS sent only
+  GetDeviceInfo, OpenSession and GetStorageIDs, and nothing after that.
   Notes: hw/INCIDENT-2026-12-10.md.
 
 ## Known limits
